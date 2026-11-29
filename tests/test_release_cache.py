@@ -185,9 +185,17 @@ def test_an_unregistered_database_says_what_is_registered(registered):
 def test_the_root_env_var_overrides_the_default_root(tmp_path, monkeypatch):
     monkeypatch.setenv("MYPROJ_CACHE", str(tmp_path / "from-env"))
     cache = ReleaseCache({}, root=tmp_path / "default", root_env="MYPROJ_CACHE")
-    assert cache.cache_root() == tmp_path / "from-env"
+    assert cache.data_root() == tmp_path / "from-env"
     monkeypatch.delenv("MYPROJ_CACHE")
-    assert cache.cache_root() == tmp_path / "default"
+    assert cache.data_root() == tmp_path / "default"
+
+
+def test_an_overridden_root_keeps_the_downloads_derived_split(tmp_path, monkeypatch):
+    """An override that skipped the split would put derived tables outside the namespace."""
+    monkeypatch.setenv("MYPROJ_CACHE", str(tmp_path / "elsewhere"))
+    cache = ReleaseCache({}, root_env="MYPROJ_CACHE")
+    assert cache.cache_root() == tmp_path / "elsewhere" / "downloads"
+    assert cache.derived_root() == tmp_path / "elsewhere" / "derived"
 
 
 def test_the_default_root_may_be_a_callable_so_nothing_resolves_at_import(tmp_path):
@@ -199,12 +207,26 @@ def test_the_default_root_may_be_a_callable_so_nothing_resolves_at_import(tmp_pa
 
     cache = ReleaseCache({}, root=root)
     assert not calls, "constructing the cache must not resolve the root"
-    assert cache.cache_root() == tmp_path / "lazy" and len(calls) == 1
+    assert cache.data_root() == tmp_path / "lazy" and len(calls) == 1
 
 
 def test_with_no_root_the_cache_falls_back_to_the_os_cache_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("PORTMANTEAU_DATA_DIR", str(tmp_path / "os-cache"))
-    assert ReleaseCache({}).cache_root() == tmp_path / "os-cache"
+    assert ReleaseCache({}).data_root() == tmp_path / "os-cache"
+
+
+def test_downloads_and_derived_both_stay_inside_the_data_root(monkeypatch, tmp_path):
+    """The 0.12.0 fix. derived_root() is a *sibling* of the downloads, so without the extra
+    `downloads` level it resolved to the data root's PARENT - `~/Library/Caches/derived` for the
+    default root, a directory belonging to no project at all."""
+    monkeypatch.setenv("PORTMANTEAU_DATA_DIR", str(tmp_path / "os-cache"))
+    cache = ReleaseCache({})
+    root = cache.data_root()
+    assert cache.cache_root() == root / "downloads"
+    assert cache.derived_root() == root / "derived"
+    assert cache.cache_root().parent == cache.derived_root().parent == root
+    for path in (cache.cache_root(), cache.derived_root()):
+        assert root in path.parents or path.parent == root, f"{path} escaped {root}"
 
 
 def test_a_bare_database_name_resolves_to_the_newest_cached_version(registered, capsys):

@@ -16,6 +16,7 @@ from portmanteau.tcr.publicdb.cache import (
     CACHE,
     CACHE_ENV_VAR,
     cache_root,
+    data_root,
     databases,
     derived_root,
     get_release,
@@ -50,23 +51,25 @@ def test_the_vdjdb_entry_is_the_full_member_not_the_slim_pivot():
 def test_the_default_root_is_the_os_cache_dir_so_it_works_anywhere(monkeypatch):
     """No hardcoded path: the default has to resolve on a laptop and in a container alike."""
     monkeypatch.delenv(CACHE_ENV_VAR, raising=False)
-    root = cache_root()
-    assert root == download.cache_dir()
-    assert derived_root() == root.parent / "derived"
+    assert data_root() == download.cache_dir()
+    assert cache_root() == download.cache_dir() / "downloads"
+    assert derived_root() == download.cache_dir() / "derived"
 
 
 def test_the_env_var_overrides_the_root(monkeypatch, tmp_path):
     """The one hook a consuming project needs when the OS cache dir is the wrong volume."""
     monkeypatch.setenv(CACHE_ENV_VAR, str(tmp_path / "elsewhere"))
-    assert cache_root() == tmp_path / "elsewhere"
+    assert data_root() == tmp_path / "elsewhere"
+    assert cache_root() == tmp_path / "elsewhere" / "downloads"
+    assert derived_root() == tmp_path / "elsewhere" / "derived"
 
 
 def test_the_env_var_is_read_per_call_not_captured_at_import(monkeypatch, tmp_path):
     """A project that sets the variable after importing this module still gets its root."""
     monkeypatch.setenv(CACHE_ENV_VAR, str(tmp_path / "first"))
-    assert cache_root() == tmp_path / "first"
+    assert data_root() == tmp_path / "first"
     monkeypatch.setenv(CACHE_ENV_VAR, str(tmp_path / "second"))
-    assert cache_root() == tmp_path / "second"
+    assert data_root() == tmp_path / "second"
 
 
 def test_the_download_log_command_names_this_modules_entry_point():

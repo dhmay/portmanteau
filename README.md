@@ -41,6 +41,8 @@ The only required dependency is pandas. Importing individual modules incurs addi
 | `slides`   | `portmanteau.slides.notebook_deck`              | python-pptx, pillow, lxml, nbformat |
 | `tcr`      | `portmanteau.tcr.{genes,hla,peptides,germline}`  | tidytcells                         |
 | `pgen`     | `portmanteau.tcr.pgen`                          | olga, numpy, pyarrow               |
+| `publicdb` | `portmanteau.tcr.publicdb.*`                    | pooch, pyarrow, tidytcells         |
+| `repertoires` | `portmanteau.tcr.repertoires.*`              | pooch, pyarrow, tqdm               |
 
 
 ## Usage
@@ -80,8 +82,38 @@ pdf = cache.derived_frame("vdjdb", "trimmed.parquet", build_trimmed)
 print(cache.download_log_entry("vdjdb"))                 # a stanza for your download log
 ```
 
-Leave `root` and `root_env` out and downloads land in the OS cache directory. A release with no
-`sha256` is refused until you pass `allow_unpinned=True`, which prints the hash to paste back in.
+`root` (or `$root_env`) is the **data root** the cache owns, and it keeps two directories in it —
+untrusted downloads and your own derived tables, kept apart but sharing a root:
+
+```
+<root>/downloads/vdjdb/2026-06-03/...      cache.cache_root(),  cache.release_dir(spec)
+<root>/derived/vdjdb/2026-06-03/...        cache.derived_root(), cache.derived_dir(spec)
+```
+
+Leave both out and the root is the OS cache directory. A release with no `sha256` is refused until
+you pass `allow_unpinned=True`, which prints the hash to paste back in.
+
+> ⚠️ **Changed in 0.12.0.** `root` used to mean the download directory itself, with `derived/` as
+> its *sibling* — so with the default root, derived tables landed in `~/Library/Caches/derived`,
+> outside portmanteau's namespace. Downloads now sit one level lower, at
+> `<root>/downloads/<db>/<ver>`. A cache built before 0.12.0 is not found and is re-downloaded;
+> nothing migrates it. Pass `root=<the old directory>` to keep the old layout.
+
+**Bulk TCR repertoire cohorts.** `portmanteau.tcr.repertoires` is a `ReleaseCache` over published
+repertoire archives, which are far too large to expand: Emerson 2017 is 19 GB compressed and about
+396 GB extracted. Members are read one at a time and cached as parquet, so the archive is
+downloaded once and never unzipped.
+
+```python
+from portmanteau.tcr.repertoires import emerson
+
+meta = emerson.load_emerson_metadata()                  # 786 subjects: CMV status, HLA, depth
+pdf = emerson.load_emerson_repertoire("P00089")         # one repertoire, REPERTOIRE_SCHEMA columns
+```
+
+Rows come back as `tcr`, `cdr3`, `vgene`, `jgene`, `vfamily`, `cdr3len`, `productive` — the same
+vocabulary `portmanteau.tcr.publicdb` reshapes into, so a function written against one takes the
+other. Set `$PORTMANTEAU_CACHE` to move the cache off the OS cache volume.
 
 **ROC metrics and plots:**
 

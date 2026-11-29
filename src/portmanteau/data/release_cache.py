@@ -52,6 +52,9 @@ from .releases import Release
 __all__ = ["ReleaseCache", "UpdateCheck"]
 
 SIDECAR_NAME = "_provenance.json"
+#: The two directories a cache keeps under its data root. Untrusted downloads and our own derived
+#: tables are kept apart, and both stay inside the root so neither can escape the namespace.
+DOWNLOADS_DIRNAME = "downloads"
 DERIVED_DIRNAME = "derived"
 HTML_PREFIXES = (b"<!doctype", b"<!DOCTYPE", b"<html", b"<HTML", b"<?xml")
 SNIFF_BYTES = 64 * 1024
@@ -95,11 +98,18 @@ class ReleaseCache:
         releases: the registry, as a `{name: Release}` mapping or any iterable of `Release`. A
             mapping is held by reference, not copied, so a project that registers a release later
             — or a test that registers a fake one — is seen here without rebuilding the cache.
-        root: where downloads go. A `Path`, or a callable returning one so that nothing is
-            resolved at import time. None means `portmanteau.data.download.cache_dir()`, the OS
-            cache directory, which works on any machine.
+        root: the **data root** this cache owns — the parent of both `downloads/` and `derived/`,
+            not the download directory itself. A `Path`, or a callable returning one so that
+            nothing is resolved at import time. None means
+            `portmanteau.data.download.cache_dir()`, the OS cache directory, which works on any
+            machine.
+            ⚠️ This used to mean "where downloads go", with `derived_root()` as its *sibling*. The
+            two readings disagree only on where the files land, so a cache built before
+            portmanteau 0.12.0 is not found by one built after and is re-downloaded. Nothing
+            migrates it; point `root` at the old directory if you need the old layout.
         root_env: name of an environment variable that overrides `root` when set. None means the
-            root cannot be overridden that way.
+            root cannot be overridden that way. The override is a data root too, so an overridden
+            cache has the same shape as the default one.
         log_command: template for the "Command" line of `download_log_entry`, with a `{release}`
             placeholder. Name the function your project actually exposes, so the log says
             something a reader can run.
@@ -163,14 +173,28 @@ class ReleaseCache:
 
     # --- where things live ----------------------------------------------------------------
 
-    def cache_root(self) -> Path:
-        """Where downloads live: $`root_env` if set, else `root`, else the OS cache directory."""
+    def data_root(self) -> Path:
+        """The directory this cache owns: $`root_env` if set, else `root`, else the OS cache dir.
+
+        `downloads/` and `derived/` are the only things in it. Resolved on every call, so setting
+        the environment variable after import still takes effect.
+        """
         override = os.environ.get(self.root_env) if self.root_env else None
         if override:
             return Path(override)
         if self._root is None:
             return cache_dir()
         return Path(self._root() if callable(self._root) else self._root)
+
+    def cache_root(self) -> Path:
+        """Where downloads live: `<data root>/downloads`.
+
+        ⚠️ **The `downloads` level is what keeps `derived_root()` inside the namespace.** It is a
+        *sibling* of this directory by design, so that untrusted archives and our own derived
+        tables stay apart while sharing a root. Without the extra level that sibling is the data
+        root's parent — `~/Library/Caches/derived` for the default root, which belongs to nobody.
+        """
+        return self.data_root() / DOWNLOADS_DIRNAME
 
     def release_dir(self, spec: str) -> Path:
         """This release's own directory, `<cache root>/<database>/<version>`.
@@ -181,8 +205,8 @@ class ReleaseCache:
         return self.cache_root() / self.resolve_release(spec).name
 
     def derived_root(self) -> Path:
-        """Where derived tables live: a sibling of the download cache, so the two share a root."""
-        return self.cache_root().parent / DERIVED_DIRNAME
+        """Where derived tables live: `<data root>/derived`, a sibling of the download cache."""
+        return self.data_root() / DERIVED_DIRNAME
 
     def derived_dir(self, spec: str) -> Path:
         """The directory holding tables derived from one release, e.g. .../derived/vdjdb/2026-06-03."""
