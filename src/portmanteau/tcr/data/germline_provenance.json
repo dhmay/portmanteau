@@ -1,0 +1,16 @@
+{
+  "built": "2026-09-30",
+  "command": "python -m tcrsmalldist.germline",
+  "sources": {
+    "TRBV": {
+      "url": "https://www.imgt.org/download/V-QUEST/IMGT_V-QUEST_reference_directory/Homo_sapiens/TR/TRBV.fasta",
+      "sha256": "fb44296bc3d93375499a5bd73806853b2d49a3124275737506128677770db60b",
+      "output": "germline_trbv_alleles.csv"
+    },
+    "TRBJ": {
+      "url": "https://www.imgt.org/download/V-QUEST/IMGT_V-QUEST_reference_directory/Homo_sapiens/TR/TRBJ.fasta",
+      "sha256": "7dd9f95f184952aca7fa50bf60770331f5d40ef68257d5caf51c4f5195c08edc",
+      "output": "germline_trbj_alleles.csv"
+    }
+  }
+}

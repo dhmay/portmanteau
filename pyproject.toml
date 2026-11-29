@@ -1,7 +1,7 @@
 [project]
 name = "portmanteau"
-version = "0.10.0"
-description = "Portable Python utilities for data analysis: cached downloads, pinned dataset releases, ROC metrics and plots, Hamming-distance sequence pairs and graphs, notebook-sourced slide decks"
+version = "0.11.0"
+description = "Portable Python utilities for data analysis: cached downloads, pinned dataset releases, ROC metrics and plots, Hamming-distance sequence pairs and graphs, notebook-sourced slide decks, TCR germline residues and generation probabilities"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -11,6 +11,7 @@ dependencies = ["pandas"]
 download = ["pooch"]
 releases = ["pooch", "pyarrow"]
 tcr = ["tidytcells>=2.2.0,<3"]
+pgen = ["olga", "numpy", "pyarrow"]
 # Everything portmanteau.tcr.publicdb needs: the TCR vocabulary plus the release cache.
 publicdb = ["pooch", "pyarrow", "tidytcells>=2.2.0,<3"]
 metrics = ["scikit-learn"]

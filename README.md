@@ -39,6 +39,8 @@ The only required dependency is pandas. Importing individual modules incurs addi
 | `notebook` | `plots.sankey.display_plotly_html`              | ipython                            |
 | `plots` + `sequence` | `plots.cluster_figure`                | networkx as well as matplotlib     |
 | `slides`   | `portmanteau.slides.notebook_deck`              | python-pptx, pillow, lxml, nbformat |
+| `tcr`      | `portmanteau.tcr.{genes,hla,peptides,germline}`  | tidytcells                         |
+| `pgen`     | `portmanteau.tcr.pgen`                          | olga, numpy, pyarrow               |
 
 
 ## Usage
@@ -216,6 +218,26 @@ uv run python -c "from portmanteau.slides.notebook_deck import build_deck; \
 One gotcha it documents: figures are picked up from a cell's *displayed output*, which under a
 Jupyter kernel is the inline backend's doing. Forcing a non-interactive backend such as Agg silences
 that, and the build then fails with "cell produced no output".
+
+**TCR germline residues and generation probabilities.** `tcr.germline` holds IMGT reference
+tables for human TRBV/TRBJ: how many CDR3 residues each gene contributes, and the germline
+residues themselves. Gene *name* conversion is `tcr.genes`' job; what `germline` adds on top is
+`adaptive_to_imgt_family`, which resolves the ambiguous (`TCRBV06-02/06-03`) and family-level
+(`TCRBV20-X`) Adaptive calls that `normalize_gene` rejects - about a fifth of calls in Adaptive
+repertoire data.
+
+`tcr.pgen` (extra: `pgen`) wraps OLGA for CDR3 generation probabilities:
+
+```python
+from portmanteau.tcr import pgen
+pgen.log10_pgen(["CASSLTGDYEQYF"], ["TCRBV05-05"], ["TCRBJ02-05"])
+pgen.cached_pgen(df)        # parquet-backed; a (cdr3, v, j) triple is computed once ever
+```
+
+An ambiguous or family-level call is **averaged** over its candidate genes, so a vague call does
+not score higher than a precise one just for being vague. ⚠️ Leaving both V and J unconstrained
+marginalises over them and runs about **+1.3 log10 high** - a different quantity, not an
+approximation.
 
 ## Development
 
