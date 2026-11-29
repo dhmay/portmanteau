@@ -106,10 +106,19 @@ downloaded once and never unzipped.
 
 ```python
 from portmanteau.tcr.repertoires import emerson
+from portmanteau.tcr.repertoires.adaptive import read_adaptive_tsv, iter_adaptive_zip
 
 meta = emerson.load_emerson_metadata()                  # 786 subjects: CMV status, HLA, depth
 pdf = emerson.load_emerson_repertoire("P00089")         # one repertoire, REPERTOIRE_SCHEMA columns
+
+pdf = read_adaptive_tsv("run42.tsv.gz")                 # any immunoSEQ export: path, handle or .gz
+for name, pdf in iter_adaptive_zip("cohort.zip"):       # one member at a time, never extracted
+    ...
 ```
+
+`read_adaptive_tsv` is the generic entry point — a cohort module contributes only which release
+and which member, never how to parse it. It keeps 13 of an export's ~118 columns, so `usecols` is
+not an optimisation but the only way to read files that expand 17x.
 
 Rows come back as `tcr`, `cdr3`, `vgene`, `jgene`, `vfamily`, `cdr3len`, `productive` — the same
 vocabulary `portmanteau.tcr.publicdb` reshapes into, so a function written against one takes the

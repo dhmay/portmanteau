@@ -31,6 +31,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import cache as _cache
+from .adaptive import read_adaptive_tsv
 from .common import ADAPTIVE_COLUMNS, add_adaptive_columns
 
 __all__ = ["RELEASE", "SAMPLE_METADATA_FILENAME", "build_sample_metadata", "extract_repertoire",
@@ -172,9 +173,12 @@ def extract_repertoire(sample_name: str, zip_path: Path | None = None,
     if destination.exists() and not overwrite:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # The extract keeps the export's own columns, unreshaped: the parquet is a faster copy of the
+    # TSV, not a processed artifact, so `load_emerson_repertoire` does the same work either way.
     with zipfile.ZipFile(zip_path or archive_path()) as archive:
         with archive.open(f"{sample_name}.tsv") as handle:
-            pdf = pd.read_csv(handle, sep="\t", usecols=ADAPTIVE_COLUMNS, low_memory=False)
+            pdf = pd.read_csv(handle, sep="\t", usecols=list(ADAPTIVE_COLUMNS),
+                              low_memory=False)
     # ⚠️ Write to a temporary name and rename, so a process killed mid-write cannot leave a
     # truncated parquet that the `destination.exists()` check above then trusts forever.
     partial = destination.with_suffix(".parquet.partial")
@@ -202,11 +206,11 @@ def load_emerson_repertoire(sample_name: str, zip_path: Path | None = None,
     Returns:
         One row per rearrangement.
     """
-    if cache:
-        pdf = pd.read_parquet(extract_repertoire(sample_name, zip_path))
-    else:
+    if not cache:
+        # The generic path: nothing Emerson-specific below the member name.
         with zipfile.ZipFile(zip_path or archive_path()) as archive:
             with archive.open(f"{sample_name}.tsv") as handle:
-                pdf = pd.read_csv(handle, sep="\t", usecols=ADAPTIVE_COLUMNS, low_memory=False)
-    pdf = add_adaptive_columns(pdf)
+                return read_adaptive_tsv(handle, productive_only=productive_only,
+                                         sample_name=sample_name)
+    pdf = add_adaptive_columns(pd.read_parquet(extract_repertoire(sample_name, zip_path)))
     return pdf[pdf.productive] if productive_only else pdf

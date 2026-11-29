@@ -11,6 +11,8 @@ What each module does:
 - **`cache`** — the `ReleaseCache` over that registry, and where downloads and derived tables land.
 - **`common`** — the column vocabulary every loader here emits, so a repertoire row and a
   `publicdb` row can be handed to the same function.
+- **`adaptive`** — reading an immunoSEQ export off disk, by path or handle. Generic: a cohort
+  module contributes only *where the bytes are*, never how to parse them.
 - **`emerson`** — Emerson et al. 2017, 786 immunoSEQ beta-chain repertoires with CMV serostatus.
 
 ⚠️ **These archives are large and are never fully extracted.** Emerson's is 19 GB compressed and

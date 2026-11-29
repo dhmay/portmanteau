@@ -242,3 +242,120 @@ def test_consumed_tags_do_not_survive_as_their_own_columns(archive):
     pdf = build_sample_metadata(archive)
     assert "Virus Diseases" not in pdf.columns
     assert "Age" not in pdf.columns
+
+
+# --- the generic Adaptive reader ------------------------------------------------------------
+
+import gzip
+import io
+
+from portmanteau.tcr.repertoires.adaptive import (
+    iter_adaptive_tsvs,
+    iter_adaptive_zip,
+    read_adaptive_tsv,
+)
+
+#: A two-row export carrying every kept column plus junk to be left behind. Row 2 is `Stop`, so
+#: it is in the file but not productive - the distinction the module docstring is about.
+_EXPORT_ROWS = [
+    {**RAW_ROW, "species": "Human", "locus": "TCRB", "cdr3_length": "39"},
+    {**RAW_ROW, "amino_acid": "CASSLGQAYEQ*F", "frame_type": "Stop",
+     "species": "Human", "locus": "TCRB", "cdr3_length": "39"},
+]
+
+
+def _export_text(rows=None, drop=(), renames=None):
+    rows = _EXPORT_ROWS if rows is None else rows
+    names = [c for c in rows[0] if c not in drop]
+    if renames:
+        header = [renames.get(c, c) for c in names]
+    else:
+        header = names
+    out = ["\t".join(header)]
+    out += ["\t".join(str(r[c]) for c in names) for r in rows]
+    return "\n".join(out) + "\n"
+
+
+@pytest.fixture
+def export(tmp_path):
+    path = tmp_path / "S1.tsv"
+    path.write_text(_export_text())
+    return path
+
+
+def test_reader_keeps_only_the_columns_worth_keeping(export):
+    """An export has ~118 columns, most of them sample-level values repeated per row."""
+    pdf = read_adaptive_tsv(export)
+    assert "species" not in pdf.columns and "locus" not in pdf.columns
+    assert {"cdr3", "vgene", "jgene", "vfamily", "cdr3len", "productive"} <= set(pdf.columns)
+
+
+def test_reader_drops_the_stop_rearrangement_by_default(export):
+    """frame_type == "In" is not the whole test: a Stop row has a CDR3, with a * in it."""
+    assert len(read_adaptive_tsv(export)) == 1
+    both = read_adaptive_tsv(export, productive_only=False)
+    assert len(both) == 2
+    assert both.productive.tolist() == [True, False]
+
+
+def test_reader_uses_the_files_own_cdr3_length_for_nothing(export):
+    """The export's cdr3_length is nucleotides; cdr3len must be residues."""
+    pdf = read_adaptive_tsv(export)
+    assert pdf.cdr3len.iloc[0] == len(RAW_ROW["amino_acid"])
+
+
+def test_reader_accepts_a_path_a_handle_and_a_gzip(tmp_path, export):
+    want = read_adaptive_tsv(export).cdr3.tolist()
+    with export.open("rb") as handle:
+        assert read_adaptive_tsv(handle).cdr3.tolist() == want
+    gz = tmp_path / "S1.tsv.gz"
+    gz.write_bytes(gzip.compress(export.read_bytes()))
+    assert read_adaptive_tsv(gz).cdr3.tolist() == want
+
+
+def test_reader_names_the_missing_columns_rather_than_failing_obscurely(tmp_path):
+    path = tmp_path / "thin.tsv"
+    path.write_text(_export_text(drop=("v_resolved", "n1_insertions")))
+    with pytest.raises(ValueError, match=r"missing \['v_resolved', 'n1_insertions'\]"):
+        read_adaptive_tsv(path)
+
+
+def test_an_export_with_no_sample_name_needs_one_supplied(tmp_path):
+    path = tmp_path / "anon.tsv"
+    path.write_text(_export_text(drop=("sample_name",)))
+    with pytest.raises(ValueError, match="carries no `sample_name`"):
+        read_adaptive_tsv(path)
+    pdf = read_adaptive_tsv(path, sample_name="S9")
+    assert pdf.sample_name.unique().tolist() == ["S9"]
+
+
+def test_renames_let_a_different_dialect_be_read(tmp_path):
+    """Unvalidated against a real camelCase export, but the hook has to work."""
+    renames = {"aminoAcid": "amino_acid", "vGeneName": "v_gene"}
+    inverse = {v: k for k, v in renames.items()}
+    path = tmp_path / "camel.tsv"
+    path.write_text(_export_text(renames=inverse))
+    pdf = read_adaptive_tsv(path, renames=renames)
+    assert pdf.cdr3.iloc[0] == RAW_ROW["amino_acid"]
+    assert pdf.vgene.iloc[0] == RAW_ROW["v_gene"]
+
+
+def test_iter_adaptive_tsvs_yields_the_sample_name_with_each_frame(tmp_path, export):
+    second = tmp_path / "S2.tsv"
+    second.write_text(_export_text([{**_EXPORT_ROWS[0], "sample_name": "S2"}]))
+    got = dict(iter_adaptive_tsvs([export, second]))
+    assert sorted(got) == ["P00001", "S2"]
+
+
+def test_iter_adaptive_zip_names_every_member_not_just_the_first(tmp_path):
+    """The bug this pins: popping sample_name inside the loop named only member one."""
+    archive = tmp_path / "cohort.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name in ("A1", "A2", "A3"):
+            zf.writestr(f"{name}.tsv",
+                        _export_text([{**_EXPORT_ROWS[0], "sample_name": name}]))
+        zf.writestr("notes.txt", "ignore me")
+    got = dict(iter_adaptive_zip(archive))
+    assert sorted(got) == ["A1", "A2", "A3"], "a .txt member must not be read as an export"
+    for name, pdf in got.items():
+        assert pdf.sample_name.unique().tolist() == [name]
