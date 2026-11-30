@@ -359,3 +359,27 @@ def test_iter_adaptive_zip_names_every_member_not_just_the_first(tmp_path):
     assert sorted(got) == ["A1", "A2", "A3"], "a .txt member must not be read as an export"
     for name, pdf in got.items():
         assert pdf.sample_name.unique().tolist() == [name]
+
+
+# --- cohort membership ----------------------------------------------------------------------
+
+
+def test_cohort_subjects_rejects_an_unknown_cohort(monkeypatch):
+    """A typo must name the cohorts that exist, not return an empty list."""
+    from portmanteau.tcr.repertoires import emerson as emerson_mod
+
+    monkeypatch.setattr(emerson_mod, "load_emerson_metadata",
+                        lambda: pd.DataFrame({"sample_name": ["P1", "K1"],
+                                              "cohort": ["cohort_1", "cohort_2"]}))
+    with pytest.raises(ValueError, match=r"no cohort 'cohort_3'; have \['cohort_1', 'cohort_2'\]"):
+        emerson_mod.cohort_subjects("cohort_3")
+
+
+def test_cohort_subjects_returns_that_cohort_in_metadata_order(monkeypatch):
+    from portmanteau.tcr.repertoires import emerson as emerson_mod
+
+    monkeypatch.setattr(emerson_mod, "load_emerson_metadata",
+                        lambda: pd.DataFrame({"sample_name": ["P2", "K1", "P1"],
+                                              "cohort": ["cohort_1", "cohort_2", "cohort_1"]}))
+    assert emerson_mod.cohort_subjects("cohort_1") == ["P2", "P1"]
+    assert emerson_mod.cohort_subjects("cohort_2") == ["K1"]

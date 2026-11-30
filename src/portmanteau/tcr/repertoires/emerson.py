@@ -34,8 +34,9 @@ from . import cache as _cache
 from .adaptive import read_adaptive_tsv
 from .common import ADAPTIVE_COLUMNS, add_adaptive_columns
 
-__all__ = ["RELEASE", "SAMPLE_METADATA_FILENAME", "build_sample_metadata", "extract_repertoire",
-           "extracts_dir", "load_emerson_metadata", "load_emerson_repertoire", "sample_names"]
+__all__ = ["RELEASE", "SAMPLE_METADATA_FILENAME", "build_sample_metadata", "cohort_subjects",
+           "extract_repertoire", "extracts_dir", "load_emerson_metadata",
+           "load_emerson_repertoire", "sample_names"]
 
 #: The release this module reads. One cohort, one frozen archive; named explicitly rather than
 #: resolved from the bare database name, so nothing here depends on what a cache happens to hold.
@@ -66,6 +67,20 @@ def archive_path(progressbar: bool = True) -> Path:
               f"    If you have it elsewhere, stop and set ${_cache.CACHE_ENV_VAR} to the cache "
               f"root that holds it.")
     return _cache.ensure_release(RELEASE, progressbar=progressbar)
+
+
+def cohort_subjects(cohort: str) -> list[str]:
+    """Sample names in one Emerson cohort, in metadata order.
+
+    The two cohorts differ in more than membership: **cohort 1 carries all the class I HLA typing
+    and cohort 2 carries none**, and they were run on different immunoSEQ generations, so a
+    question about one is rarely a question about the other.
+    """
+    meta = load_emerson_metadata()
+    known = sorted(set(meta.cohort))
+    if cohort not in known:
+        raise ValueError(f"no cohort {cohort!r}; have {known}")
+    return meta.loc[meta.cohort == cohort, "sample_name"].tolist()
 
 
 def extracts_dir() -> Path:
