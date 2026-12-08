@@ -37,6 +37,7 @@ The only required dependency is pandas. Importing individual modules incurs addi
 | `plots`    | `portmanteau.plots.*`                           | matplotlib, seaborn, plotly, scikit-learn |
 | `sequence` | `portmanteau.sequence.hamming*`                 | networkx, matplotlib, seaborn      |
 | (none)     | `portmanteau.sequence.substitution`             | nothing — the standard library only |
+| (none)     | `portmanteau.mhc.netmhcpan`                     | pandas, plus your own netMHCpan install |
 | `notebook` | `plots.sankey.display_plotly_html`              | ipython                            |
 | `plots` + `sequence` | `plots.cluster_figure`                | networkx as well as matplotlib     |
 | `slides`   | `portmanteau.slides.notebook_deck`              | python-pptx, pillow, lxml, nbformat |
@@ -204,6 +205,24 @@ blosum62("M", "G")    # -3  less often
 ⚠️ It is a **prior, not a prediction**: it speaks to how often a swap appears in aligned protein
 families, never to whether a particular protein, peptide or binding partner tolerates it. A
 non-standard residue raises `KeyError` rather than scoring.
+
+**Peptide-MHC presentation.** `score_peptides` runs class I netMHCpan on a peptide list and
+returns one tidy row per peptide, in input order:
+
+```python
+from portmanteau.mhc.netmhcpan import score_peptides
+
+pdf = score_peptides(["NLVPMVATV", "NLVPMVATG"], "HLA-A*02:01")
+# peptide allele core score_el rank_el score_ba rank_ba aff_nm bind_level
+```
+
+The binary is found at `binary=`, else `$NETMHCPAN`, else `netMHCpan` on `PATH`, and the call
+raises naming all three rather than guessing a path. netMHCpan is licensed separately and is not
+installed with portmanteau.
+
+⚠️ **Every requested peptide must come back scored, on the requested allele.** A missing row would
+read downstream as "does not present" — the wrong answer for the wrong reason — so a shortfall, a
+duplicate or a different allele raises instead of returning a smaller frame.
 
 **Plot style:** `portmanteau.plots.style.set_style()` makes the colorblind-safe palette the
 default for matplotlib, seaborn and plotly.
