@@ -35,7 +35,8 @@ The only required dependency is pandas. Importing individual modules incurs addi
 | `releases` | `portmanteau.data.release_cache`                | pooch, pyarrow                     |
 | `metrics`  | `portmanteau.metrics.roc`                       | scikit-learn                       |
 | `plots`    | `portmanteau.plots.*`                           | matplotlib, seaborn, plotly, scikit-learn |
-| `sequence` | `portmanteau.sequence.*`                        | networkx, matplotlib, seaborn      |
+| `sequence` | `portmanteau.sequence.hamming*`                 | networkx, matplotlib, seaborn      |
+| (none)     | `portmanteau.sequence.substitution`             | nothing — the standard library only |
 | `notebook` | `plots.sankey.display_plotly_html`              | ipython                            |
 | `plots` + `sequence` | `plots.cluster_figure`                | networkx as well as matplotlib     |
 | `slides`   | `portmanteau.slides.notebook_deck`              | python-pptx, pillow, lxml, nbformat |
@@ -188,6 +189,21 @@ from portmanteau.sequence.hamming1_graph import build_seq_ham1_graph_and_extract
 
 df_with_ccs = build_seq_ham1_graph_and_extract_ccs(df, seq_column="cdr3", min_seqs=2)
 ```
+
+**Substitution scores.** `blosum62` says how often evolution accepts replacing one residue with
+another: positive more often than chance, negative less often. Needs nothing beyond the standard
+library.
+
+```python
+from portmanteau.sequence.substitution import blosum62
+
+blosum62("M", "L")    # 2   a swap seen more often than chance
+blosum62("M", "G")    # -3  less often
+```
+
+⚠️ It is a **prior, not a prediction**: it speaks to how often a swap appears in aligned protein
+families, never to whether a particular protein, peptide or binding partner tolerates it. A
+non-standard residue raises `KeyError` rather than scoring.
 
 **Plot style:** `portmanteau.plots.style.set_style()` makes the colorblind-safe palette the
 default for matplotlib, seaborn and plotly.
