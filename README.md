@@ -283,6 +283,28 @@ table instead going full width beneath the bullets. Three figures, a table and a
 text that overflows its box, or a table running off the slide all raise `DeckError` naming the slide
 and section - a generated deck fails silently otherwise, and the errors say which cell to change.
 
+**Markdown in bullets.** `**bold**`, `*italic*`, `` `code` `` and `[text](url)` are rendered;
+a link becomes a real PowerPoint hyperlink. Three rules are worth knowing before a slide looks
+wrong:
+
+- ⚠️ **A literal asterisk in a bullet needs backticks**, or it is read as an emphasis marker —
+  `A*02:01` either loses the asterisk or closes a `**bold**` span early. Backticks round it off:
+  `` `A*02:01` ``.
+- ⚠️ **Put those backticks outside every emphasis span, never inside one.** A code span within
+  `**...**` or `*...*` is not recognised, renders its backticks literally, and if it contains an
+  asterisk the emphasis parsing breaks and the `**` markers reach the slide ([#14](../../issues/14)).
+  Write `` `A*02:01` `` beside the bold text rather than inside it. A `\*` escape is not a
+  substitute: it prints the backslash.
+- ⚠️ **A fenced code block is flattened to one line of prose** — the fences and newlines are lost
+  ([#15](../../issues/15)). Code on a slide has to be a figure: a monospace matplotlib axes under
+  `### images`.
+
+Markup does not nest inside a link, and table cells are written from the frame's values, so a
+link in a table stays text.
+
+**Tables.** A displayed frame's index becomes the first column, so give it a meaningful index
+rather than leaving `0 1 2 3` down the left of the slide.
+
 [`examples/minimal_deck.ipynb`](examples/minimal_deck.ipynb) is a four-slide notebook demonstrating
 every layout and markdown rule. It is committed executed, so it builds without being re-run:
 
