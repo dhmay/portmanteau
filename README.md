@@ -33,6 +33,7 @@ The only required dependency is pandas. Importing individual modules incurs addi
 |------------|-------------------------------------------------|------------------------------------|
 | `download` | `portmanteau.data.download`                     | pooch                              |
 | `releases` | `portmanteau.data.release_cache`                | pooch, pyarrow                     |
+| (none)     | `portmanteau.data.work_cache`                   | pyarrow for `fmt="parquet"`; pooch if `$PORTMANTEAU_CACHE` is unset |
 | `metrics`  | `portmanteau.metrics.roc`                       | scikit-learn                       |
 | `plots`    | `portmanteau.plots.*`                           | matplotlib, seaborn, plotly, scikit-learn |
 | `sequence` | `portmanteau.sequence.hamming*`                 | networkx, matplotlib, seaborn      |
@@ -100,6 +101,23 @@ you pass `allow_unpinned=True`, which prints the hash to paste back in.
 > outside portmanteau's namespace. Downloads now sit one level lower, at
 > `<root>/downloads/<db>/<ver>`. A cache built before 0.12.0 is not found and is re-downloaded;
 > nothing migrates it. Pass `root=<the old directory>` to keep the old layout.
+
+**Caching slow steps.** `WorkCacher.load_or_build` runs a function that returns a DataFrame once,
+writes the result (TSV by default, or parquet), and reads it back on every later call — so a
+notebook keeps the code that made a number without paying for it each run. It is for tables that
+come from no release, which `derived_frame` cannot cache.
+
+```python
+from portmanteau.data.work_cache import WorkCacher
+
+cacher = WorkCacher()                                    # under $PORTMANTEAU_CACHE/derived
+pdf = cacher.load_or_build("myproject/scores.tsv", fit_and_score, args=(pdf_train,))
+cacher.full_path("myproject/scores.tsv")                 # -> where it lives on disk
+```
+
+A sidecar fingerprints the *arguments* (a DataFrame by shape and columns), and a call whose
+arguments differ raises instead of loading. ⚠️ Editing the function does **not** expire the cache,
+deliberately; pass `regen=True` after a change that matters.
 
 **Bulk TCR repertoire cohorts.** `portmanteau.tcr.repertoires` is a `ReleaseCache` over published
 repertoire archives, which are far too large to expand: Emerson 2017 is 19 GB compressed and about
