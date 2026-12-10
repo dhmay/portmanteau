@@ -1,6 +1,6 @@
 [project]
 name = "portmanteau"
-version = "0.16.0"
+version = "0.17.0"
 description = "Portable Python utilities for data analysis: cached downloads, pinned dataset releases, cached slow-step tables, ROC metrics and plots, Hamming-distance sequence pairs and graphs, notebook-sourced slide decks, TCR germline residues and generation probabilities, bulk TCR repertoire cohorts, amino-acid substitution scores, class I netMHCpan presentation"
 readme = "README.md"
 requires-python = ">=3.10"

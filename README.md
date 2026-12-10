@@ -355,6 +355,13 @@ not score higher than a precise one just for being vague. ⚠️ Leaving both V 
 marginalises over them and runs about **+1.3 log10 high** - a different quantity, not an
 approximation.
 
+⭐ **OLGA's numba kernels are on by default.** `olga.performance.FastPgen` (olga >= 1.3.0, needs
+numba) replaces one hot function and is **exact**: measured over 4000 CDR3s, max
+|Δ log10 pGen| was 1.8e-15 - float64 rounding in `log10` - with an identical pGen-zero set and
+**171.9 → 4880.7 seq/s, a ~29x speedup**. Nothing opts in. If numba is absent, pGen returns the
+same answers slowly after a `RuntimeWarning`; `PORTMANTEAU_PGEN_NO_NUMBA=1` forces the
+pure-Python path for debugging.
+
 ## Development
 
 ```bash

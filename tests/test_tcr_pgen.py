@@ -1,4 +1,6 @@
 """OLGA pGen wrapper. Skipped entirely when the optional `pgen` extra is absent."""
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -93,3 +95,60 @@ def test_family_level_call_is_averaged_over_the_family():
                                                  ["TRBJ2-5"]))
     averaged = pgen.log10_pgen(seq, ["TCRBV06-X"], j)[0]
     assert averaged == pytest.approx(summed - np.log10(n), abs=1e-9)
+
+
+# --- OLGA's numba kernels ------------------------------------------------------------------
+# The risk these guard is a SILENT fall back to the pure-Python path: same answers, ~29x
+# slower, and nothing in a result would look wrong. See incrops work_log 20261209.
+
+def test_numba_kernels_are_enabled_by_default():
+    """The cached model must come back already patched, or every caller silently pays 29x."""
+    pytest.importorskip("numba", reason="the numba path needs numba")
+    model, _, _ = pgen._model()
+    # FastPgen replaces the bound method with a closure over its own instance
+    assert model.compute_CDR3_pgen.__func__.__name__ == "_proxy", (
+        "olga.performance.FastPgen is not patched onto the cached model: pGen has fallen back "
+        "to OLGA's pure-Python kernels")
+
+
+def test_numba_can_be_switched_off_for_debugging(monkeypatch):
+    from olga import generation_probability, load_model
+
+    pytest.importorskip("numba", reason="the numba path needs numba")
+    monkeypatch.setenv(pgen.NO_NUMBA_ENV_VAR, "1")
+    directory = Path(load_model.__file__).parent / "default_models" / "human_T_beta"
+    genomic = load_model.GenomicDataVDJ()
+    genomic.load_igor_genomic_data(str(directory / "model_params.txt"),
+                                   str(directory / "V_gene_CDR3_anchors.csv"),
+                                   str(directory / "J_gene_CDR3_anchors.csv"))
+    generative = load_model.GenerativeModelVDJ()
+    generative.load_and_process_igor_model(str(directory / "model_marginals.txt"))
+    plain = generation_probability.GenerationProbabilityVDJ(generative, genomic)
+    assert pgen._enable_numba(plain) is False
+    assert plain.compute_CDR3_pgen.__func__.__name__ != "_proxy"
+
+
+def test_numba_and_pure_python_agree_exactly():
+    """Exactness is the whole reason the fast path is on by default, so pin it."""
+    pytest.importorskip("numba", reason="the numba path needs numba")
+    from olga import generation_probability, load_model
+
+    seqs = ["CASSIRSSYEQYF", "CASSLTGDYEQYF", "CASSQDRGWQETQYF", "CAWSVAPDRGGYTF"]
+    v, j = ["TCRBV19-01"] * 4, ["TCRBJ02-07"] * 4
+    fast = pgen.log10_pgen(seqs, v, j)
+
+    # a second, deliberately unpatched model to compare against
+    directory = Path(load_model.__file__).parent / "default_models" / "human_T_beta"
+    genomic = load_model.GenomicDataVDJ()
+    genomic.load_igor_genomic_data(str(directory / "model_params.txt"),
+                                   str(directory / "V_gene_CDR3_anchors.csv"),
+                                   str(directory / "J_gene_CDR3_anchors.csv"))
+    generative = load_model.GenerativeModelVDJ()
+    generative.load_and_process_igor_model(str(directory / "model_marginals.txt"))
+    plain = generation_probability.GenerationProbabilityVDJ(generative, genomic)
+    _, model_v, model_j = pgen._model()
+    slow = np.array([
+        np.log10(plain.compute_aa_CDR3_pgen(s, pgen.usage_mask(vv, model_v),
+                                            pgen.usage_mask(jj, model_j)))
+        for s, vv, jj in zip(seqs, v, j)])
+    assert np.abs(fast - slow).max() < 1e-12

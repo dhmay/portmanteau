@@ -27,12 +27,17 @@ read ``TCRBV20-X`` as log10(n) higher than an equivalent unambiguous call purely
 call was vague.
 
 The model is OLGA's bundled ``human_T_beta``.
+
+OLGA's numba kernels (``olga.performance.FastPgen``) are enabled automatically when they are
+importable, which is ~29x faster and exact to float64 rounding; see :func:`_enable_numba`. If they
+are missing, pGen still computes the same answers, slowly, after a warning.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import warnings
 from functools import lru_cache
 from pathlib import Path
 
@@ -44,6 +49,41 @@ CACHE_DIR = Path(os.environ.get("PORTMANTEAU_CACHE",
 
 #: log10 pGen assigned when OLGA gives zero, i.e. the model cannot generate the sequence.
 LOG_FLOOR = -300.0
+
+#: Set this to 1 to force OLGA's pure-Python kernels. Only needed to debug the numba path.
+NO_NUMBA_ENV_VAR = "PORTMANTEAU_PGEN_NO_NUMBA"
+
+
+def _enable_numba(model) -> bool:
+    """Patch OLGA's numba ``compute_CDR3_pgen`` onto ``model``, in place.
+
+    ``olga.performance.FastPgen`` is a JIT reimplementation of the one hot function, and it is
+    **exact**: measured over 4000 CDR3s, max |delta log10 pGen| was 1.8e-15 - float64
+    rounding in ``log10``, not disagreement - with an identical pGen-zero set and a ~29x speedup
+    (171.9 -> 4880.7 seq/s). So there is no accuracy reason to prefer the slow path.
+
+    Returns whether the patch took. A failure warns and leaves ``model`` correct but ~29x slower;
+    it never changes an answer, so it is not raised.
+    """
+    if os.environ.get(NO_NUMBA_ENV_VAR, "0") not in ("", "0"):
+        return False
+    try:
+        from olga.performance.fast_pgen import FastPgen
+    except ImportError:
+        warnings.warn(
+            "olga.performance is unavailable, so pGen will run OLGA's pure-Python kernels at "
+            "roughly 1/29th the speed. Results are unaffected. It ships with olga >= 1.3.0 and "
+            "needs numba.", RuntimeWarning, stacklevel=3)
+        return False
+    try:
+        FastPgen(model)
+    except Exception as exc:  # pragma: no cover - a broken numba install, not a code path
+        warnings.warn(
+            f"olga.performance.FastPgen could not be enabled ({exc!r}), so pGen will run "
+            "OLGA's pure-Python kernels at roughly 1/29th the speed. Results are unaffected.",
+            RuntimeWarning, stacklevel=3)
+        return False
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -63,7 +103,10 @@ def _model():
                                    str(directory / "J_gene_CDR3_anchors.csv"))
     generative = load_model.GenerativeModelVDJ()
     generative.load_and_process_igor_model(str(directory / "model_marginals.txt"))
-    return (generation_probability.GenerationProbabilityVDJ(generative, genomic),
+    model = generation_probability.GenerationProbabilityVDJ(generative, genomic)
+    # Patches the instance in place, so every caller of this cached model gets the fast kernels.
+    _enable_numba(model)
+    return (model,
             sorted({g[0].split("*")[0] for g in genomic.genV}),
             sorted({g[0].split("*")[0] for g in genomic.genJ}))
 
