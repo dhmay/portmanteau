@@ -178,7 +178,7 @@ def test_reshape_refuses_a_frame_that_is_not_immunoseq():
 
 # --- the metadata parse --------------------------------------------------------------------
 
-_HEADER = ["productive_rearrangements", "sample_catalog_tags"]
+_HEADER = ["productive_rearrangements", "sample_catalog_tags", "counting_method", "product_subtype"]
 
 #: One typed cohort-1 subject and one untyped cohort-2 subject. The untyped one is the case the
 #: original code got wrong: with no class I typing the bare category name appears *as a value*,
@@ -186,9 +186,9 @@ _HEADER = ["productive_rearrangements", "sample_catalog_tags"]
 _MEMBERS = {
     "P00001.tsv": ["161024", "Biological Sex:Male,Age:21 Years,Virus Diseases:Cytomegalovirus +,"
                              "HLA MHC class I:HLA-A*02,HLA MHC class I:HLA-B*07,"
-                             "Tissue Source:PBMC,Tissue Source:T cells"],
+                             "Tissue Source:PBMC,Tissue Source:T cells", "v1", "Deep"],
     "Keck0001_MC1.tsv": ["50000", "Biological Sex:Female,Virus Diseases:Cytomegalovirus -,"
-                                  "HLA MHC class I:HLA MHC Class I,Tissue Source:PBMC"],
+                                  "HLA MHC class I:HLA MHC Class I,Tissue Source:PBMC", "v3", ""],
 }
 
 
@@ -235,6 +235,14 @@ def test_age_is_parsed_out_of_its_units_and_missing_age_is_none(archive):
     pdf = build_sample_metadata(archive).set_index("sample_name")
     assert pdf.loc["P00001", "age"] == 21
     assert pd.isna(pdf.loc["Keck0001_MC1", "age"])
+
+
+def test_assay_generation_and_depth_tier_come_from_the_file_columns(archive):
+    pdf = build_sample_metadata(archive).set_index("sample_name")
+    assert pdf.loc["P00001", "counting_method"] == "v1"
+    assert pdf.loc["P00001", "product_subtype"] == "Deep"
+    assert pdf.loc["Keck0001_MC1", "counting_method"] == "v3"
+    assert pd.isna(pdf.loc["Keck0001_MC1", "product_subtype"])  # empty in the file -> missing
 
 
 def test_consumed_tags_do_not_survive_as_their_own_columns(archive):

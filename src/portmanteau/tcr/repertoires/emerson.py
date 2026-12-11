@@ -43,7 +43,9 @@ __all__ = ["RELEASE", "SAMPLE_METADATA_FILENAME", "build_sample_metadata", "coho
 RELEASE = "emerson/2017-natgen"
 
 #: The derived subject table, under `cache.derived_dir(RELEASE)`.
-SAMPLE_METADATA_FILENAME = "sample_metadata.parquet"
+#: ⚠️ Versioned by name: `derived_frame` does not rebuild when the build changes, so adding a
+#: column means a new filename, or every existing cache silently keeps the old table.
+SAMPLE_METADATA_FILENAME = "sample_metadata_v2.parquet"
 
 #: Catalog tags consumed into purpose-built columns, and dropped so they are not duplicated.
 _CONSUMED_TAGS = ("Virus Diseases", "Age", "Age (Range)", "Disease state", "Subject")
@@ -120,6 +122,10 @@ def _sample_metadata_from_header(archive: zipfile.ZipFile, member: str) -> dict:
         tags[key] = f"{tags[key]},{value}" if key in tags else value
 
     metadata = {"productive_rearrangements": int(row["productive_rearrangements"]), **tags}
+    # Adaptive's assay generation (v1/v2/v3 here) and depth tier (Deep/UltraDeep). They are
+    # file columns, not catalog tags, and differ within cohort 1: 76 v1 and 590 v2.
+    for column in ("counting_method", "product_subtype"):
+        metadata[column] = row.get(column) or None
     metadata["sample_name"] = member.removesuffix(".tsv")
     metadata["cmv_status"] = {"Cytomegalovirus +": 1,
                               "Cytomegalovirus -": 0}.get(tags.get("Virus Diseases"))
@@ -141,7 +147,7 @@ def build_sample_metadata(zip_path: Path | None = None) -> pd.DataFrame:
 
     Returns:
         One row per sample: sample_name, cmv_status (1/0/None), cohort,
-        productive_rearrangements, sex, ethnicity, race, age, hla_class_i and any other catalog
+        productive_rearrangements, counting_method, product_subtype, sex, ethnicity, race, age, hla_class_i and any other catalog
         tags present.
     """
     with zipfile.ZipFile(zip_path or archive_path()) as archive:
