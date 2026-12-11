@@ -24,12 +24,12 @@ other. A source set to None is skipped without being loaded. Two things to know 
 
 - ⚠️ **`antigen.gene` aliasing is a per-species notion** and rarely means anything across a whole
   database, so an unscoped scope normally leaves `gene_aliases` empty.
-- ⚠️ **IEDB's pinned zip is currently ungettable** (`publicdb.iedb`), so `ALL_ANTIGENS` fails on
-  that source until `iedb.load_api()` is wired in here, which it is **not** yet: these entry
-  points all read `module.load()`. Until then an unscoped union over the two working sources is
-  `SpeciesPreset(slug="all_vm", vdjdb=ANY, mcpas=ANY, iedb=None)`, and a caller wanting IEDB calls
-  `iedb.load_api()` directly. Wiring the transport choice through here needs the derived-table
-  cache key to carry the API snapshot, which is a separate change.
+- ⚠️ **IEDB's pinned zip is currently ungettable** (`publicdb.iedb`), so a scope including IEDB
+  wants `iedb_transport="api"`, which every entry point here takes. ⛔ **The default stays "zip"
+  and no fallback happens on its own**: the two transports returned 301,598 and 305,628 rows on
+  the days they were taken, so silently substituting one would change a table's numbers without
+  changing the call that asked for it. An API-built table carries the snapshot in its filename and
+  in its sidecar, so it can never be read back as the pinned release.
 
 Two things here cost real time to learn and are kept separate on purpose:
 
@@ -64,9 +64,20 @@ ROW_COLUMNS = [
 
 #: Database name -> its ingest module. The order fixes column order in the flattened view.
 SOURCE_MODULE_MAP = {"vdjdb": vdjdb, "mcpas": mcpas, "iedb": iedb}
-ROWS_FILENAME = "{species}_rows.parquet"
-ANNOTATIONS_FILENAME = "{species}_annotations__{slug}.parquet"
-TRB_ANTIGENS_FILENAME = "{species}_trb_antigens__{slug}.parquet"
+#: How to get IEDB. ⛔ **These are not interchangeable** and the default does not change: "zip" is
+#: the hash-pinned release, "api" a dated snapshot of a rolling endpoint, and they returned
+#: 301,598 and 305,628 rows on the days they were taken. Switching transport changes the numbers a
+#: table yields, so it is a caller's explicit act, never a fallback this module takes on its own.
+#: Use "api" when the zip cannot be fetched -- see `publicdb.iedb` for why it currently cannot.
+IEDB_TRANSPORTS = ("zip", "api")
+DEFAULT_IEDB_TRANSPORT = "zip"
+#: Appended to a derived table's name when IEDB came from the API, so a snapshot cannot be read
+#: back as though it were the pinned release, and two snapshots cannot collide. Empty for "zip",
+#: which keeps every filename a pre-transport cache already holds.
+IEDB_API_SUFFIX = "__iedbapi-{snapshot}"
+ROWS_FILENAME = "{species}_rows{transport}.parquet"
+ANNOTATIONS_FILENAME = "{species}_annotations__{slug}{transport}.parquet"
+TRB_ANTIGENS_FILENAME = "{species}_trb_antigens__{slug}{transport}.parquet"
 EPITOPE_COLUMN = "antigen.epitope"
 #: Part of the flattened table's key, so a caller can filter on it.
 CLASS_COLUMN = "hla_class"
@@ -92,15 +103,65 @@ def scope_sources(preset: SpeciesPreset) -> dict[str, object]:
             if getattr(preset, name) is not None}
 
 
-def scope_releases(preset: SpeciesPreset) -> list[str]:
-    """The releases contributing to this scope, for `derived_frame`'s cache key."""
-    releases = [module.DEFAULT_RELEASE for module in scope_sources(preset).values()]
+def _check_transport(iedb_transport: str) -> str:
+    if iedb_transport not in IEDB_TRANSPORTS:
+        raise ValueError(f"iedb_transport must be one of {IEDB_TRANSPORTS}, "
+                         f"not {iedb_transport!r}")
+    return iedb_transport
+
+
+def source_loaders(preset: SpeciesPreset,
+                   iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> dict[str, object]:
+    """Database name -> the zero-argument loader this scope should read it with.
+
+    The only source with a choice is IEDB; the others have one transport each.
+    """
+    _check_transport(iedb_transport)
+    loaders: dict[str, object] = {}
+    for name, module in scope_sources(preset).items():
+        if name == "iedb" and iedb_transport == "api":
+            loaders[name] = iedb.load_api
+        else:
+            loaders[name] = module.load
+    return loaders
+
+
+def transport_suffix(preset: SpeciesPreset,
+                     iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> str:
+    """The filename suffix recording which IEDB transport a derived table was built from.
+
+    Empty unless IEDB is both in scope and coming from the API, so every name a cache already
+    holds keeps its meaning.
+    """
+    _check_transport(iedb_transport)
+    if preset.iedb is None or iedb_transport != "api":
+        return ""
+    return IEDB_API_SUFFIX.format(snapshot=iedb.DEFAULT_API_SNAPSHOT)
+
+
+def scope_releases(preset: SpeciesPreset,
+                   iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> list[str]:
+    """The *file-backed* releases contributing to this scope, for `derived_frame`'s cache key.
+
+    ⚠️ An API snapshot is deliberately **not** here. `derived_frame` keys on releases and resolving
+    one downloads it, so naming IEDB's zip while reading IEDB over the API would fetch the very
+    archive the API exists to avoid. The snapshot reaches the key through the filename instead
+    (`transport_suffix`), which is what makes two snapshots distinct cached tables.
+    """
+    _check_transport(iedb_transport)
+    releases = [module.DEFAULT_RELEASE for name, module in scope_sources(preset).items()
+                if not (name == "iedb" and iedb_transport == "api")]
     if not releases:
-        raise ValueError(f"scope {preset.slug!r} selects nothing from any database")
+        raise ValueError(
+            f"scope {preset.slug!r} has no file-backed release to key a derived table on: it "
+            "selects only IEDB, over the API. There is nothing here to union, so read it "
+            "directly with portmanteau.tcr.publicdb.iedb.load_api()."
+        )
     return releases
 
 
-def load_rows(preset: SpeciesPreset, *, refresh: bool = False) -> pd.DataFrame:
+def load_rows(preset: SpeciesPreset, *, refresh: bool = False,
+              iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> pd.DataFrame:
     """Return every record in scope from every source, one row each, caching on first use.
 
     Unlike the aggregated tables this keeps **one row per source record**, so the alpha chain and
@@ -109,26 +170,34 @@ def load_rows(preset: SpeciesPreset, *, refresh: bool = False) -> pd.DataFrame:
 
     Args:
         refresh: rebuild even if a current cached table exists.
+        iedb_transport: "zip" (the pinned release, default) or "api" (a dated snapshot). ⛔ The two
+            are not interchangeable; see `IEDB_TRANSPORTS`.
 
     Returns:
         ROW_COLUMNS plus `database` (which source) and `antigen` (the family the row's peptide
         belongs to). No TRB key is applied, so this is not slugged.
     """
     return derived_frame(
-        scope_releases(preset),
-        ROWS_FILENAME.format(species=preset.slug),
-        lambda _paths: species_rows(preset),
+        scope_releases(preset, iedb_transport),
+        ROWS_FILENAME.format(species=preset.slug,
+                             transport=transport_suffix(preset, iedb_transport)),
+        lambda _paths: species_rows(preset, iedb_transport=iedb_transport),
         refresh=refresh,
         notes={
-            "shape": "one row per source record, union of the three databases",
+            "shape": "one row per source record, union of the databases in scope",
             "filters": "each source's own filter_species(); rows without a TRB CDR3 are kept",
             "antigen": "a family from portmanteau.tcr.peptides; antigen.epitope is the real peptide",
+            "sources": sorted(source_loaders(preset, iedb_transport)),
+            "iedb_transport": iedb_transport if preset.iedb is not None else "not in scope",
+            "iedb_snapshot": (iedb.DEFAULT_API_SNAPSHOT
+                              if preset.iedb is not None and iedb_transport == "api" else None),
         },
     )
 
 
 def load_annotations(
-    preset: SpeciesPreset, trb_key: tuple[str, ...] = DEFAULT_TRB_KEY, *, refresh: bool = False
+    preset: SpeciesPreset, trb_key: tuple[str, ...] = DEFAULT_TRB_KEY, *, refresh: bool = False,
+    iedb_transport: str = DEFAULT_IEDB_TRANSPORT
 ) -> pd.DataFrame:
     """Return the long annotation table for one scope, building and caching it on first use.
 
@@ -142,13 +211,16 @@ def load_annotations(
         One row per (TRB, antigen, database); see `species_annotations`.
     """
     return derived_frame(
-        scope_releases(preset),
-        ANNOTATIONS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key)),
-        lambda _paths: species_annotations(preset, trb_key=trb_key),
+        scope_releases(preset, iedb_transport),
+        ANNOTATIONS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key),
+                                    transport=transport_suffix(preset, iedb_transport)),
+        lambda _paths: species_annotations(preset, trb_key=trb_key,
+                                           iedb_transport=iedb_transport),
         refresh=refresh,
         notes={
             "shape": "one row per (TRB, antigen, database)",
             "trb_key": list(trb_key),
+            "iedb_transport": iedb_transport if preset.iedb is not None else "not in scope",
             "antigen": "a family from portmanteau.tcr.peptides; `peptides` holds the members",
             "evidence": "`pmids` counts only PMIDs, which are comparable across sources; IEDB "
                         "stores its own IRIs and contributes none, so read its support from "
@@ -158,7 +230,8 @@ def load_annotations(
 
 
 def load_trb_antigens(
-    preset: SpeciesPreset, trb_key: tuple[str, ...] = DEFAULT_TRB_KEY, *, refresh: bool = False
+    preset: SpeciesPreset, trb_key: tuple[str, ...] = DEFAULT_TRB_KEY, *, refresh: bool = False,
+    iedb_transport: str = DEFAULT_IEDB_TRANSPORT
 ) -> pd.DataFrame:
     """Return the flattened per-TRB view, building and caching it on first use.
 
@@ -172,21 +245,26 @@ def load_trb_antigens(
         One row per (TRB, MHC class); see `top_antigens`.
     """
     return derived_frame(
-        scope_releases(preset),
-        TRB_ANTIGENS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key)),
-        lambda _paths: top_antigens(load_annotations(preset, trb_key), trb_key=trb_key),
+        scope_releases(preset, iedb_transport),
+        TRB_ANTIGENS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key),
+                                     transport=transport_suffix(preset, iedb_transport)),
+        lambda _paths: top_antigens(
+            load_annotations(preset, trb_key, iedb_transport=iedb_transport), trb_key=trb_key),
         refresh=refresh,
         notes={
             "shape": "one row per (TRB, hla_class), with its top two antigens by supporting "
                      "PMID count",
             "trb_key": list(trb_key),
-            "derived_from": ANNOTATIONS_FILENAME.format(species=preset.slug,
-                                                        slug=trb_key_slug(trb_key)),
+            "iedb_transport": iedb_transport if preset.iedb is not None else "not in scope",
+            "derived_from": ANNOTATIONS_FILENAME.format(
+                species=preset.slug, slug=trb_key_slug(trb_key),
+                transport=transport_suffix(preset, iedb_transport)),
         },
     )
 
 
-def species_rows(preset: SpeciesPreset) -> pd.DataFrame:
+def species_rows(preset: SpeciesPreset,
+                 iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> pd.DataFrame:
     """Build the row-level union of the three sources' records for one scope.
 
     ⭐ **A source the scope selects nothing from is not loaded at all.** `getattr(preset, name)`
@@ -198,8 +276,11 @@ def species_rows(preset: SpeciesPreset) -> pd.DataFrame:
         ROW_COLUMNS plus `database` and `antigen`. Every source's own `filter_species` decides
         what matches.
     """
-    frames = [module.filter_species(module.load(), preset)[ROW_COLUMNS].assign(database=name)
-              for name, module in scope_sources(preset).items()]
+    loaders = source_loaders(preset, iedb_transport)
+    frames = [
+        SOURCE_MODULE_MAP[name].filter_species(load(), preset)[ROW_COLUMNS].assign(database=name)
+        for name, load in loaders.items()
+    ]
     if not frames:
         raise ValueError(f"scope {preset.slug!r} selects nothing from any database")
     pdf_rows = pd.concat(frames, ignore_index=True)
@@ -209,7 +290,8 @@ def species_rows(preset: SpeciesPreset) -> pd.DataFrame:
 
 
 def species_annotations(preset: SpeciesPreset,
-                        trb_key: tuple[str, ...] = DEFAULT_TRB_KEY) -> pd.DataFrame:
+                        trb_key: tuple[str, ...] = DEFAULT_TRB_KEY,
+                        iedb_transport: str = DEFAULT_IEDB_TRANSPORT) -> pd.DataFrame:
     """Build the long table: one row per (TRB, antigen, database).
 
     Args:
@@ -227,7 +309,7 @@ def species_annotations(preset: SpeciesPreset,
                 2 for `HLA-A*02:01`. An allele join needs it to tell "these disagree" from
                 "one side never resolved far enough to say".
     """
-    pdf_rows = load_rows(preset)
+    pdf_rows = load_rows(preset, iedb_transport=iedb_transport)
     pdf_rows = pdf_rows[pdf_rows["trb_cdr3"].notna()].dropna(subset=list(trb_key))
     return (
         pdf_rows.groupby([*trb_key, "antigen", "database"], dropna=False)

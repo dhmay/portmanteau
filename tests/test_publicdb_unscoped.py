@@ -14,7 +14,7 @@ import json
 import pandas as pd
 import pytest
 
-from portmanteau.tcr.publicdb import iedb, mcpas, vdjdb
+from portmanteau.tcr.publicdb import combined, iedb, mcpas, vdjdb
 from portmanteau.tcr.publicdb.species import ALL_ANTIGENS, ANY, SpeciesPreset
 
 #: Patched in the API tests; `read_api` calls it through the module, not by name.
@@ -174,3 +174,57 @@ def test_read_api_raises_when_the_endpoint_is_empty(monkeypatch):
     monkeypatch.setattr(URLOPEN, _fake_urlopen([], []))
     with pytest.raises(RuntimeError, match="no rows at all"):
         iedb.read_api()
+
+
+# --- combined's IEDB transport choice ------------------------------------------------------
+
+ALL_VM = SpeciesPreset(slug="all_vm", vdjdb=ANY, mcpas=ANY, iedb=None)
+IEDB_ONLY = SpeciesPreset(slug="iedb_only", iedb=ANY)
+
+
+def test_the_api_transport_keeps_iedbs_zip_out_of_the_cache_key():
+    """⚠️ The whole point: derived_frame downloads every release it keys on, so naming the zip
+    while reading the API would fetch the archive the API exists to avoid."""
+    assert "iedb/2026-10-23" in combined.scope_releases(ALL_ANTIGENS, "zip")
+    assert not any(r.startswith("iedb/") for r in combined.scope_releases(ALL_ANTIGENS, "api"))
+
+
+def test_zip_remains_the_default_transport():
+    """No silent substitution: the transports disagree on row count, so the default is explicit."""
+    assert combined.DEFAULT_IEDB_TRANSPORT == "zip"
+    assert combined.scope_releases(ALL_ANTIGENS) == combined.scope_releases(ALL_ANTIGENS, "zip")
+
+
+def test_an_api_built_table_cannot_be_read_back_as_the_pinned_release():
+    zip_name = combined.ROWS_FILENAME.format(
+        species="all", transport=combined.transport_suffix(ALL_ANTIGENS, "zip"))
+    api_name = combined.ROWS_FILENAME.format(
+        species="all", transport=combined.transport_suffix(ALL_ANTIGENS, "api"))
+    assert zip_name != api_name
+    assert iedb.DEFAULT_API_SNAPSHOT in api_name
+    assert zip_name == "all_rows.parquet", "pre-transport cache names must keep their meaning"
+
+
+def test_the_suffix_is_empty_when_iedb_is_not_in_scope():
+    """A scope without IEDB is unaffected by the transport, so its filename must not move."""
+    assert combined.transport_suffix(ALL_VM, "api") == ""
+    assert combined.transport_suffix(ALL_VM, "zip") == ""
+
+
+def test_source_loaders_routes_only_iedb():
+    loaders = combined.source_loaders(ALL_ANTIGENS, "api")
+    assert loaders["iedb"] is iedb.load_api
+    assert loaders["vdjdb"] is vdjdb.load and loaders["mcpas"] is mcpas.load
+    assert combined.source_loaders(ALL_ANTIGENS, "zip")["iedb"] is iedb.load
+
+
+def test_an_iedb_only_scope_over_the_api_is_refused_with_advice():
+    """There is no file-backed release to key on, and nothing to union either."""
+    with pytest.raises(ValueError, match="load_api"):
+        combined.scope_releases(IEDB_ONLY, "api")
+
+
+@pytest.mark.parametrize("bad", ["API", "zipfile", "", None])
+def test_an_unknown_transport_is_rejected(bad):
+    with pytest.raises(ValueError, match="iedb_transport must be one of"):
+        combined.scope_releases(ALL_ANTIGENS, bad)
