@@ -9,10 +9,20 @@ this module consolidates on; the second differs from it by a pure prefix additio
 resolution HLA typing is usually reported at, and the deepest that most datasets carry.
 Higher-resolution VDJdb values truncate to it (`HLA-B*44:03:08` -> `HLA-B*44:03`).
 
-Two things it will not do:
+Three things it will not do:
 
 - **Heterodimers.** Handed `DQA1*05:01+DQB1*02:01` it returns only the alpha half, silently
   dropping the beta chain. We split on "+" and standardize each part. Class II only.
+- **Serological antigens that are not allele groups.** Handed `HLA-A*28` it returns
+  `HLA-A*02:08`, and `HLA-B*75` becomes `HLA-B*07:05`: a two-digit group that is not a valid
+  allele group is split into two one-digit fields and each is zero-padded (`28` -> `02` + `08`),
+  and whatever that lands on is returned. ⛔ The result is an unrelated allele, not a coarser
+  one -- `A*28` is a broad antigen split into A*68/A*69, so the output claims A*02 group
+  membership the donor does not have. The eight such codes that happen to land on a non-allele
+  (`B*05`, `B*17`, `B*22`, `B*60`, `B*61`, `B*62`, `B*63`, `B*70`) come back None, so the
+  refusal looks deliberate and is not. `normalize_hla` therefore enforces that normalization
+  **never increases the field count**, and rejects the name when it would. Measured on Emerson
+  2017, where 98 of 626 typed donors (15.7%) carry at least one such code.
 - **P groups.** `A*23:01P` names a group of alleles with identical peptide-binding domains, not an
   allele; tidytcells passes the `P` through without understanding it, so `HLA-A*23:01P` would
   never match VDJdb's `HLA-A*23:01`. Stripping the P would silently discard a deliberate choice
@@ -58,9 +68,34 @@ CLASS_BY_GENE_PATTERN = (
 #: a peptide-HLA library.
 NON_CLASSICAL_PATTERN = re.compile(r"\b(MR1|CD1[abcd]?)\b", re.IGNORECASE)
 
+#: Digits in a punctuation-free group short enough that it can only be ONE field. A field is at
+#: least two digits, so `A*28` is one field while `A*0208` is the punctuation-dropped two-field
+#: form this module is meant to accept. At four digits or more the count cannot be told from the
+#: string alone, so the no-deepening guard below does not apply and tidytcells is trusted.
+MAX_DIGITS_IN_ONE_FIELD = 3
+
+
+def _declared_field_count(part: str) -> int | None:
+    """How many fields the RAW name states, or None when the string cannot say.
+
+    Colons are decisive. Without them, only a short digit run is decisive: `A*28` is one field,
+    while `A*0208` could be one or two and is left to tidytcells.
+    """
+    if "*" not in part:
+        return None
+    suffix = part.rsplit("*", 1)[1]
+    if ":" in suffix:
+        return suffix.count(":") + 1
+    digits = re.sub(r"\D", "", suffix)
+    return 1 if 0 < len(digits) <= MAX_DIGITS_IN_ONE_FIELD else None
+
 
 def normalize_hla(name: str | None) -> str | None:
     """Return one HLA name in standard IMGT form at protein resolution, or None if unresolvable.
+
+    ⭐ Normalization never *deepens* a name: a one-field input cannot come back two-field. That
+    invariant is what rejects the serological antigens described in the module docstring, which
+    tidytcells otherwise turns into unrelated alleles rather than refusing.
 
     Args:
         name: an allele name in any of the forms above, optionally a "+"-joined class II
@@ -68,14 +103,20 @@ def normalize_hla(name: str | None) -> str | None:
 
     Returns:
         e.g. "HLA-A*02:01"; a heterodimer comes back with both chains standardized and still
-        joined by "+". None if no part could be resolved.
+        joined by "+". None if any part could not be resolved, or if resolving it would have
+        invented precision the input did not have.
     """
     if name is None or pd.isna(name):
         return None
-    parts = [
-        tt.mh.standardize(part, precision=PRECISION, on_fail="reject", log_failures=False)
-        for part in str(name).split(HETERODIMER_SEPARATOR)
-    ]
+    parts = []
+    for part in str(name).split(HETERODIMER_SEPARATOR):
+        standardized = tt.mh.standardize(part, precision=PRECISION, on_fail="reject",
+                                         log_failures=False)
+        declared = _declared_field_count(part)
+        if (standardized and declared is not None
+                and (hla_field_count(standardized) or 0) > declared):
+            standardized = None
+        parts.append(standardized)
     return HETERODIMER_SEPARATOR.join(parts) if all(parts) else None
 
 

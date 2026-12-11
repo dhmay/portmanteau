@@ -5,6 +5,7 @@ heterodimers and P groups.
 """
 import pandas as pd
 import pytest
+import tidytcells as tt
 
 from portmanteau.tcr.hla import (
     CLASS_I,
@@ -53,6 +54,49 @@ def test_heterodimers_keep_both_chains():
 @pytest.mark.parametrize("raw", ["HLA-B*12", "", None, "not-an-allele"])
 def test_unresolvable_names_return_none(raw):
     assert normalize_hla(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw,tidytcells_would_return",
+    [
+        # A*28 is a broad antigen split into A*68/A*69; tidytcells reads the two digits as two
+        # one-digit fields, zero-pads each, and returns whatever is a real allele. The output is
+        # an unrelated allele, and it would make these donors look like A*02 carriers.
+        ("HLA-A*28", "HLA-A*02:08"),
+        # B*75 is a split of B15, not anything in the B*07 group.
+        ("HLA-B*75", "HLA-B*07:05"),
+    ],
+)
+def test_serological_antigens_are_not_deepened_into_other_alleles(raw, tidytcells_would_return):
+    """Regression: Emerson 2017 spells 15.7% of its typed donors with codes like these."""
+    assert tt.mh.standardize(raw, precision="protein", on_fail="reject",
+                             log_failures=False) == tidytcells_would_return, (
+        "tidytcells changed behaviour; this guard may no longer be needed")
+    assert normalize_hla(raw) is None
+
+
+@pytest.mark.parametrize("raw", ["HLA-B*05", "HLA-B*17", "HLA-B*22", "HLA-B*60", "HLA-B*61",
+                                 "HLA-B*62", "HLA-B*63", "HLA-B*70"])
+def test_serological_antigens_that_tidytcells_already_rejects(raw):
+    """These land on a non-allele, so they were refused by luck rather than by rule."""
+    assert normalize_hla(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # The guard must not fire on the punctuation-free two-field form, which is 4+ digits.
+        ("A0201", "HLA-A*02:01"),
+        ("HLA-A*0208", "HLA-A*02:08"),
+        # Nor on a name that only ever claimed one field and stays at one.
+        ("HLA-A*02", "HLA-A*02"),
+        ("HLA-B*15", "HLA-B*15"),
+        # Nor on deeper names truncating downward, which lowers the count rather than raising it.
+        ("HLA-B*44:03:08", "HLA-B*44:03"),
+    ],
+)
+def test_no_deepening_guard_does_not_overfire(raw, expected):
+    assert normalize_hla(raw) == expected
 
 
 @pytest.mark.parametrize(
