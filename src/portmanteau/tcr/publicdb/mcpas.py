@@ -32,7 +32,7 @@ from portmanteau.tcr.publicdb.common import (
     trb_key_slug,
 )
 from portmanteau.tcr.publicdb.cache import derived_frame
-from portmanteau.tcr.publicdb.species import SpeciesPreset
+from portmanteau.tcr.publicdb.species import ANY, SpeciesPreset
 from portmanteau.tcr.genes import explode_gene_calls, gene_families
 from portmanteau.tcr.hla import hla_classes, hla_field_counts, normalize_hlas
 
@@ -157,10 +157,16 @@ def trim(pdf_raw: pd.DataFrame) -> pd.DataFrame:
 def filter_species(pdf: pd.DataFrame, preset: SpeciesPreset) -> pd.DataFrame:
     """Return the rows for one species: `Pathology` exactly `preset.mcpas`.
 
-    Exact, not a pattern: see the module docstring for the trap.
+    Exact, not a pattern: see the module docstring for the trap. `ANY` takes every row, None none.
+
+    ⚠️ With `ANY` the rows are **not** restricted to those carrying an epitope: McPAS is organized
+    by pathology and fills `Epitope.peptide` on only ~41% of rows, so an unscoped union from here
+    is mostly pathology-labelled TCRs with no peptide.
     """
     if preset.mcpas is None:
         return pdf.iloc[:0].copy()
+    if preset.mcpas is ANY:
+        return pdf.reset_index(drop=True)
     return pdf[pdf["Pathology"] == preset.mcpas].reset_index(drop=True)
 
 

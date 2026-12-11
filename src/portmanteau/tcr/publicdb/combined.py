@@ -18,6 +18,19 @@ Three artifacts, each cached, each built from the one above. All three take a `S
 Each source's own `filter_species` decides what matches, because none of them encodes a species
 the same way - see `publicdb.species` for why one match is exact and another is a prefix.
 
+⭐ **A scope need not be one species.** A `SpeciesPreset` field can be `ANY`, and `ALL_ANTIGENS`
+is every row of all three, so the unscoped union a TCR-level question wants is a scope like any
+other. A source set to None is skipped without being loaded. Two things to know before using it:
+
+- ⚠️ **`antigen.gene` aliasing is a per-species notion** and rarely means anything across a whole
+  database, so an unscoped scope normally leaves `gene_aliases` empty.
+- ⚠️ **IEDB's pinned zip is currently ungettable** (`publicdb.iedb`), so `ALL_ANTIGENS` fails on
+  that source until `iedb.load_api()` is wired in here, which it is **not** yet: these entry
+  points all read `module.load()`. Until then an unscoped union over the two working sources is
+  `SpeciesPreset(slug="all_vm", vdjdb=ANY, mcpas=ANY, iedb=None)`, and a caller wanting IEDB calls
+  `iedb.load_api()` directly. Wiring the transport choice through here needs the derived-table
+  cache key to carry the API snapshot, which is a separate change.
+
 Two things here cost real time to learn and are kept separate on purpose:
 
 - ⚠️ **`pmids` is not `references`.** IEDB stores its own IRIs, so unioning its reference set with
@@ -66,8 +79,29 @@ PMID_PATTERN = r"PMID:(\d+)"
 #: carries a trailing fragment.
 DEXTRAMER_SCREEN_PATTERN = "10xgenomics.com"
 
+def scope_sources(preset: SpeciesPreset) -> dict[str, object]:
+    """The source modules this scope selects from at all, by database name.
+
+    ⚠️ This governs the **cache key** as well as the load. `derived_frame` resolves every release
+    it is given in order to key the derived table, and resolving a release downloads it — so
+    passing all three releases makes a two-source question fetch the third regardless of what
+    `filter_species` would have done with it. That is how a scope with `iedb=None` still died on
+    IEDB's broken download.
+    """
+    return {name: module for name, module in SOURCE_MODULE_MAP.items()
+            if getattr(preset, name) is not None}
+
+
+def scope_releases(preset: SpeciesPreset) -> list[str]:
+    """The releases contributing to this scope, for `derived_frame`'s cache key."""
+    releases = [module.DEFAULT_RELEASE for module in scope_sources(preset).values()]
+    if not releases:
+        raise ValueError(f"scope {preset.slug!r} selects nothing from any database")
+    return releases
+
+
 def load_rows(preset: SpeciesPreset, *, refresh: bool = False) -> pd.DataFrame:
-    """Return every CMV record from every source, one row each, building and caching on first use.
+    """Return every record in scope from every source, one row each, caching on first use.
 
     Unlike the aggregated tables this keeps **one row per source record**, so the alpha chain and
     its V and J genes stay attached to the beta they were observed with. That pairing is lost the
@@ -81,7 +115,7 @@ def load_rows(preset: SpeciesPreset, *, refresh: bool = False) -> pd.DataFrame:
         belongs to). No TRB key is applied, so this is not slugged.
     """
     return derived_frame(
-        [module.DEFAULT_RELEASE for module in SOURCE_MODULE_MAP.values()],
+        scope_releases(preset),
         ROWS_FILENAME.format(species=preset.slug),
         lambda _paths: species_rows(preset),
         refresh=refresh,
@@ -96,7 +130,7 @@ def load_rows(preset: SpeciesPreset, *, refresh: bool = False) -> pd.DataFrame:
 def load_annotations(
     preset: SpeciesPreset, trb_key: tuple[str, ...] = DEFAULT_TRB_KEY, *, refresh: bool = False
 ) -> pd.DataFrame:
-    """Return the long CMV annotation table, building and caching it on first use.
+    """Return the long annotation table for one scope, building and caching it on first use.
 
     Args:
         trb_key: the columns defining one TRB. A dataset carrying family-only V calls - Adaptive
@@ -108,7 +142,7 @@ def load_annotations(
         One row per (TRB, antigen, database); see `species_annotations`.
     """
     return derived_frame(
-        [module.DEFAULT_RELEASE for module in SOURCE_MODULE_MAP.values()],
+        scope_releases(preset),
         ANNOTATIONS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key)),
         lambda _paths: species_annotations(preset, trb_key=trb_key),
         refresh=refresh,
@@ -138,7 +172,7 @@ def load_trb_antigens(
         One row per (TRB, MHC class); see `top_antigens`.
     """
     return derived_frame(
-        [module.DEFAULT_RELEASE for module in SOURCE_MODULE_MAP.values()],
+        scope_releases(preset),
         TRB_ANTIGENS_FILENAME.format(species=preset.slug, slug=trb_key_slug(trb_key)),
         lambda _paths: top_antigens(load_annotations(preset, trb_key), trb_key=trb_key),
         refresh=refresh,
@@ -153,14 +187,21 @@ def load_trb_antigens(
 
 
 def species_rows(preset: SpeciesPreset) -> pd.DataFrame:
-    """Build the row-level union of the three sources' records for one species.
+    """Build the row-level union of the three sources' records for one scope.
+
+    ⭐ **A source the scope selects nothing from is not loaded at all.** `getattr(preset, name)`
+    being None is the scope stating that explicitly, so skipping it is not a silent omission — and
+    it means a scope can route around a source whose download is broken, as IEDB's is. Loading all
+    three regardless also made a two-source question pay for the 167 MB one.
 
     Returns:
         ROW_COLUMNS plus `database` and `antigen`. Every source's own `filter_species` decides
         what matches.
     """
     frames = [module.filter_species(module.load(), preset)[ROW_COLUMNS].assign(database=name)
-              for name, module in SOURCE_MODULE_MAP.items()]
+              for name, module in scope_sources(preset).items()]
+    if not frames:
+        raise ValueError(f"scope {preset.slug!r} selects nothing from any database")
     pdf_rows = pd.concat(frames, ignore_index=True)
     peptides = pdf_rows[EPITOPE_COLUMN].dropna()
     families = antigen_family_map(peptides, peptides.value_counts())

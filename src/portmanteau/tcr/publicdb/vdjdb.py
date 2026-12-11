@@ -28,7 +28,7 @@ from portmanteau.tcr.publicdb.common import (
     trb_key_slug,
 )
 from portmanteau.tcr.publicdb.cache import derived_frame
-from portmanteau.tcr.publicdb.species import SpeciesPreset
+from portmanteau.tcr.publicdb.species import ANY, SpeciesPreset
 from portmanteau.tcr.genes import explode_gene_calls, gene_families
 from portmanteau.tcr.hla import CLASS_I as HLA_CLASS_I
 from portmanteau.tcr.hla import CLASS_II as HLA_CLASS_II
@@ -205,7 +205,8 @@ def filter_species(pdf: pd.DataFrame, preset: SpeciesPreset) -> pd.DataFrame:
 
     Args:
         pdf: VDJdb as load() returns it.
-        preset: the species to select; `preset.vdjdb` is the exact `antigen.species` value.
+        preset: the species to select; `preset.vdjdb` is the exact `antigen.species` value, or
+            `ANY` for every row, or None for none.
 
     Returns:
         The matching rows, with `preset.gene_aliases` applied to antigen.gene. Empty, with the
@@ -213,7 +214,10 @@ def filter_species(pdf: pd.DataFrame, preset: SpeciesPreset) -> pd.DataFrame:
     """
     if preset.vdjdb is None:
         return pdf.iloc[:0].copy()
-    out = pdf[pdf["antigen.species"] == preset.vdjdb].copy()
+    if preset.vdjdb is ANY:
+        out = pdf.copy()
+    else:
+        out = pdf[pdf["antigen.species"] == preset.vdjdb].copy()
     out["antigen.gene"] = out["antigen.gene"].replace(dict(preset.gene_aliases))
     return out.reset_index(drop=True)
 

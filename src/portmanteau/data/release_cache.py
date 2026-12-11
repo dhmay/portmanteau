@@ -36,6 +36,7 @@ import json
 import os
 import shutil
 import tempfile
+import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -279,8 +280,24 @@ class ReleaseCache:
         known_hash = f"sha256:{release.sha256}" if release.sha256 and not release.rolling else None
 
         if release.member:
-            extracted = fetch_zip(release.url, members=[release.member], known_hash=known_hash,
-                                  fname=filename, dest_dir=directory, progressbar=progressbar)
+            try:
+                extracted = fetch_zip(release.url, members=[release.member],
+                                      known_hash=known_hash, fname=filename, dest_dir=directory,
+                                      progressbar=progressbar)
+            except zipfile.BadZipFile as error:
+                # ⚠️ A rolling release carries no enforceable hash (see above), so a server that
+                # answers 200 with an empty or HTML body gets as far as the unzip, and the only
+                # symptom is "File is not a zip file" from deep inside pooch. Say what arrived.
+                archive = directory / filename
+                size = archive.stat().st_size if archive.exists() else 0
+                archive.unlink(missing_ok=True)
+                raise ValueError(
+                    f"{release.name}: {release.url} did not return a zip archive "
+                    f"({size:,} bytes). A 0-byte body with HTTP 200 usually means the server is "
+                    f"refusing this client rather than that the release is gone -- check for a "
+                    f"`Vary: User-Agent` header, and for an API route serving the same export. "
+                    f"The partial download has been removed."
+                ) from error
             matches = [p for p in extracted if p.name == Path(release.member).name]
             if not matches:
                 raise ValueError(f"{release.name}: {release.member!r} not found in the archive; "

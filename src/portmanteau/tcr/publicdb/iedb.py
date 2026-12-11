@@ -16,13 +16,30 @@ IEDB is the awkward one of the three, in four ways:
   curated one and fall back.
 
 It is also the biggest: 301,598 rows over a 167 MB CSV, so only the columns we use are read.
+
+**Two transports, and they are not interchangeable.**
+
+- `load()` reads the pinned zip release. ⛔ As of 20261211 that URL is **ungettable from code**:
+  `downloader.php` returns HTTP 200 with `Content-Length: 0` and `Vary: User-Agent`, i.e. an empty
+  body to any non-browser client, and the failure surfaces much later as `BadZipFile`. A manually
+  downloaded archive placed in the cache still works.
+- `load_api()` fetches the same export from `query-api.iedb.org`, which answers the default client
+  normally. ⚠️ It is a **dated snapshot of a rolling source**, not a hash-pinned release, and the
+  two transports returned 301,598 and 305,628 rows on the days they were taken — so any number
+  derived from IEDB has to say which transport produced it.
+
+`wanted_flat_columns()` defines the columns for both, and `read_api` returns them under the CSV's
+flattened names, so `trim` is written once.
 """
 import csv
+import json
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
 import tidytcells as tt
 
+from portmanteau.tcr.publicdb.cache import CACHE
 from portmanteau.tcr.publicdb.common import (
     ANTIGEN_COL,
     DEFAULT_TRB_KEY,
@@ -31,7 +48,7 @@ from portmanteau.tcr.publicdb.common import (
     trb_key_slug,
 )
 from portmanteau.tcr.publicdb.cache import derived_frame
-from portmanteau.tcr.publicdb.species import SpeciesPreset
+from portmanteau.tcr.publicdb.species import ANY, SpeciesPreset
 from portmanteau.tcr.genes import explode_gene_calls, gene_families
 from portmanteau.tcr.hla import hla_class, hla_classes, hla_field_count, normalize_hla
 
@@ -40,6 +57,18 @@ SOURCE = "iedb"
 DEFAULT_RELEASE = "iedb/2026-10-23"
 DERIVED_FILENAME = "iedb.parquet"
 TRB_FILENAME = "iedb_{species}_trb_antigen__{slug}.parquet"
+
+#: The Query API's receptor export — the route that works when `downloader.php` will not serve a
+#: non-browser client. Same records as the zip's `tcr_full_v3.csv`, same fields, snake_case names.
+API_URL = "https://query-api.iedb.org/tcr_export"
+#: ⚠️ The server's own cap. A larger `Range` is silently truncated to this, so a fetch loop that
+#: stops on a short page stops at 10,000 of ~305,000 rows and reports success.
+API_PAGE = 10_000
+API_TIMEOUT = 300
+#: The snapshot `load_api` returns by default. IEDB rebuilds in place and the API serves whatever
+#: is current, so this date is the snapshot's only identity; bump it deliberately.
+DEFAULT_API_SNAPSHOT = "2026-12-11"
+API_SNAPSHOT_FILENAME = "iedb_api_{snapshot}.parquet"
 
 #: Only alpha/beta receptors; the export also holds gamma/delta and a few constructs.
 ALPHABETA = "alphabeta"
@@ -86,14 +115,127 @@ def read_raw(path: Path) -> pd.DataFrame:
     their names. Getting this wrong silently misaligns every column.
     """
     flat = flat_column_names(path)
-    wanted = list(SHARED_COLUMNS) + [
-        f"{group} | {field}" for group in CHAIN_GROUPS for field in CHAIN_FIELDS
-    ]
-    indices = sorted(flat.index(name) for name in wanted)
+    indices = sorted(flat.index(name) for name in wanted_flat_columns())
     return pd.read_csv(
         path, header=None, skiprows=2, usecols=indices,
         names=[flat[i] for i in indices], low_memory=False,
     )
+
+
+def wanted_flat_columns() -> list[str]:
+    """The flattened "<group> | <field>" names `trim` consumes, in a stable order.
+
+    Both transports are defined by this one list: the CSV reader selects these columns out of the
+    167 MB export, and the API reader asks for exactly their API spellings. A field added here
+    reaches both.
+    """
+    return list(SHARED_COLUMNS) + [
+        f"{group} | {field}" for group in CHAIN_GROUPS for field in CHAIN_FIELDS
+    ]
+
+
+def api_column(flat: str) -> str:
+    """Map a flattened CSV name to its Query-API spelling: "Chain 1 | Type" -> chain_1__type.
+
+    The API exposes the same two-level naming as snake_case joined by a double underscore, so the
+    mapping is mechanical rather than a table that could drift out of date.
+    """
+    return "__".join(part.strip().lower().replace(" ", "_") for part in flat.split("|"))
+
+
+def read_api(url: str = API_URL, *, page: int = API_PAGE, timeout: int = API_TIMEOUT,
+             progress: bool = False) -> pd.DataFrame:
+    """Fetch the receptor export over IEDB's Query API, in `trim`'s flattened column names.
+
+    The pinned zip is served as an empty body to a non-browser client (see the module docstring),
+    and this is the route that works. The frame it returns is shaped exactly like `read_raw`'s, so
+    `trim` is reused unchanged and the two transports cannot drift apart.
+
+    ⚠️ **The server caps a page at `API_PAGE` rows and silently truncates a larger `Range`.** A
+    loop that stops on a short page therefore stops at the cap, having read a few per cent of the
+    export and reporting no error whatever. This pages until a request returns nothing.
+
+    Args:
+        url: the `tcr_export` endpoint.
+        page: rows per request; larger values are truncated by the server, not honoured.
+        timeout: per-request timeout in seconds.
+        progress: print each page as it lands.
+
+    Returns:
+        One row per export record, with the flattened CSV column names of `wanted_flat_columns`.
+
+    Raises:
+        RuntimeError: the endpoint returned nothing at all, or a page was missing a column.
+    """
+    flat = wanted_flat_columns()
+    select = ",".join(api_column(name) for name in flat)
+    rename = {api_column(name): name for name in flat}
+    frames, offset = [], 0
+    while True:
+        request = urllib.request.Request(
+            f"{url}?select={select}",
+            headers={"Accept": "application/json", "Range-Unit": "items",
+                     "Range": f"{offset}-{offset + page - 1}"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            rows = json.loads(response.read())
+        if not rows:
+            break
+        pdf_page = pd.DataFrame(rows)
+        missing = set(rename) - set(pdf_page.columns)
+        if missing:
+            raise RuntimeError(f"{url} page at {offset} is missing {sorted(missing)}; the API's "
+                               "column names have changed and api_column no longer maps onto them")
+        frames.append(pdf_page.rename(columns=rename)[flat])
+        offset += len(rows)
+        if progress:
+            print(f"  iedb api: {offset:,} rows", flush=True)
+    if not frames:
+        raise RuntimeError(f"{url} returned no rows at all; the endpoint or its name has changed")
+    return pd.concat(frames, ignore_index=True)
+
+
+def load_api(snapshot: str = DEFAULT_API_SNAPSHOT, *, refresh: bool = False,
+             progress: bool = False) -> pd.DataFrame:
+    """Return IEDB in the canonical columns, fetched over the Query API and cached as a snapshot.
+
+    ⛔ **This is a snapshot of a rolling source, and it is not a pinned release.** IEDB rebuilds in
+    place, the API serves whatever is current, and a paged fetch has no single hash to pin, so the
+    snapshot's identity is the date in its name plus the row count in its sidecar. It is **not**
+    interchangeable with `load()`: the two transports were 301,598 and 305,628 rows on the days
+    they were taken, so a number computed from one must say which.
+
+    Nothing re-fetches on its own. A new snapshot is a deliberate act: change `snapshot`, or pass
+    refresh=True.
+
+    Args:
+        snapshot: the snapshot date, which names the cached file.
+        refresh: re-fetch and overwrite this snapshot even if it is already here.
+        progress: print each page as it lands.
+
+    Returns:
+        The canonical columns, as `trim` produces them.
+    """
+    directory = CACHE.derived_root() / SOURCE / "api"
+    path = directory / API_SNAPSHOT_FILENAME.format(snapshot=snapshot)
+    sidecar = path.with_suffix(".provenance.json")
+    if path.exists() and not refresh:
+        return pd.read_parquet(path)
+    pdf_raw = read_api(progress=progress)
+    pdf = trim(pdf_raw)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Write beside and rename, so an interrupted fetch cannot leave a plausible partial snapshot.
+    tmp = path.with_name(path.name + ".tmp")
+    pdf.to_parquet(tmp)
+    tmp.replace(path)
+    sidecar.write_text(json.dumps({
+        "source": SOURCE, "transport": "query-api", "url": API_URL,
+        "snapshot": snapshot, "raw_rows": int(len(pdf_raw)), "rows": int(len(pdf)),
+        "fetched": pd.Timestamp.now("UTC").isoformat(timespec="seconds"),
+        "caveat": "rolling source fetched in pages; identity is this date plus the row count, "
+                  "not a content hash. Not interchangeable with the pinned zip release.",
+    }, indent=2) + "\n")
+    return pdf
 
 
 def _prefer_curated(pdf: pd.DataFrame, group: str, field: str) -> pd.Series:
@@ -186,10 +328,13 @@ def filter_species(pdf: pd.DataFrame, preset: SpeciesPreset) -> pd.DataFrame:
     """Return the rows for one species, by `antigen.species` **prefix**.
 
     A prefix, because IEDB appends strain and host detail to the organism name, so one species
-    appears under several full spellings and an exact match would drop most of them.
+    appears under several full spellings and an exact match would drop most of them. `ANY` takes
+    every row, None none.
     """
     if preset.iedb is None:
         return pdf.iloc[:0].copy()
+    if preset.iedb is ANY:
+        return pdf.reset_index(drop=True)
     organism = pdf["antigen.species"].astype("string")
     return pdf[organism.str.startswith(preset.iedb).fillna(False)].reset_index(drop=True)
 
