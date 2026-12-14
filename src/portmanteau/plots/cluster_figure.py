@@ -48,16 +48,46 @@ def draw_cluster_field(graph, components, color_of_node, ax, *, width: float = 2
     return positions
 
 
-def extended_palette(n: int, base=CATEGORICAL_PALETTE) -> list:
-    """`n` distinct colours: the base palette, then the same hues darkened.
+#: Blends applied to the base hues in turn. A negative amount darkens toward black, a positive
+#: one lightens toward white; 0.0 is the base palette itself. Going both ways rather than only
+#: darkening roughly doubles how many colours stay apart on screen.
+SHADE_STEPS = (0.0, -0.38, -0.66, 0.42, 0.68)
 
-    Cycling `base` would give two categories the same colour. Darkening keeps every colour inside
-    the base palette's hues while separating the 9th onwards from the 1st onwards.
+
+def extended_palette(n: int, base=CATEGORICAL_PALETTE) -> list:
+    """`n` distinct colours: the base palette, then the same hues shaded.
+
+    Cycling `base` would give two categories the same colour, so each pass blends the base hues
+    toward black or toward white, which keeps every colour inside the base palette's hues.
+
+    ⛔ **Raises past what the shade steps hold** rather than returning colours that collide or
+    leave the RGB range. Until 20261214 the shade was `1 - 0.45 * step` with no floor: it went
+    negative at the 25th colour, and matplotlib then raised at the *draw* call, naming the colours
+    rather than this function.
+
+    Args:
+        n: how many colours are wanted.
+        base: the hues to shade. Defaults to the project's categorical palette.
+
+    Returns:
+        `n` (r, g, b) tuples, every channel inside [0, 1].
+
+    Raises:
+        ValueError: if `n` exceeds `len(base) * len(SHADE_STEPS)`. A categorical palette that long
+            is not readable anyway, and a continuous one is the right tool past it.
     """
+    capacity = len(base) * len(SHADE_STEPS)
+    if n > capacity:
+        raise ValueError(
+            f"extended_palette gives at most {capacity} distinct colours ({len(base)} hues x "
+            f"{len(SHADE_STEPS)} shades), not {n}; past that a categorical palette is unreadable "
+            "and a continuous one is the tool")
     colors = []
-    for step in range(n // len(base) + 1):
-        shade = 1.0 - 0.45 * step
-        colors += [tuple(channel * shade for channel in to_rgb(color)) for color in base]
+    for amount in SHADE_STEPS:
+        for color in base:
+            channels = to_rgb(color)
+            colors += [tuple(c * (1.0 + amount) if amount < 0 else c + (1.0 - c) * amount
+                             for c in channels)]
     return colors[:n]
 
 
