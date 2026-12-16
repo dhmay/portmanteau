@@ -7,6 +7,7 @@ works on any of them:
     tra_cdr3, tra_v, tra_j                 the alpha chain, allele-free IMGT
     trb_cdr3, trb_v, trb_j, trb_vfamily    the beta chain, plus its V family
     antigen.epitope, antigen.gene          what it recognizes
+    antigen.species                        the source's own organism name; null for McPAS
     mhc.a, mhc.b, mhc.class                the restriction, as the source wrote it
     mhc_a_std, mhc_b_std, mhc_a_fields     the same in standard IMGT form, and its resolution
     hla_class                              "ci"/"cii"; see portmanteau.tcr.hla
@@ -113,6 +114,10 @@ def deduplicate_trb_antigen(
         "mhc.class": ("mhc.class", "first"),
         "hla_class": ("hla_class", _sorted_unique),
         "antigen.gene": ("antigen.gene", _sorted_unique),
+        # Aggregated, not asserted: one epitope can be recorded under two organisms (a strain
+        # and its species), and under TRB_KEY_CDR3 the key does not fix the source row.
+        **({"antigen.species": ("antigen.species", _sorted_unique)}
+           if "antigen.species" in pdf.columns else {}),
     }
     # The V family is only fixed by the key when the V gene is in it. Under TRB_KEY_CDR3 one CDR3
     # really can carry several families, so it is aggregated like any other multi-valued column.

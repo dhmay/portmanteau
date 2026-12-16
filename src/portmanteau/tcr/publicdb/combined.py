@@ -49,6 +49,7 @@ import pandas as pd
 from portmanteau.tcr.publicdb import iedb, mcpas, vdjdb
 from portmanteau.tcr.publicdb.common import DEFAULT_TRB_KEY, LIST_SEPARATOR, trb_key_slug
 from portmanteau.tcr.publicdb.cache import derived_frame
+from portmanteau.tcr.publicdb.canonical import canonical_species_by_source
 from portmanteau.tcr.publicdb.species import SpeciesPreset
 from portmanteau.tcr.peptides import antigen_family_map
 
@@ -57,7 +58,7 @@ from portmanteau.tcr.peptides import antigen_family_map
 ROW_COLUMNS = [
     "trb_vfamily", "trb_cdr3", "trb_v", "trb_j",
     "tra_cdr3", "tra_v", "tra_j",
-    "antigen.epitope", "antigen.gene",
+    "antigen.epitope", "antigen.gene", "antigen.species",
     "mhc.a", "mhc_a_std", "mhc_a_fields", "mhc.class", "hla_class",
     "reference.id",
 ]
@@ -187,6 +188,8 @@ def load_rows(preset: SpeciesPreset, *, refresh: bool = False,
             "shape": "one row per source record, union of the databases in scope",
             "filters": "each source's own filter_species(); rows without a TRB CDR3 are kept",
             "antigen": "a family from portmanteau.tcr.peptides; antigen.epitope is the real peptide",
+            "species": "canonical token from portmanteau.tcr.publicdb.canonical; "
+                       "antigen.species is the source's own spelling; McPAS rows are null",
             "sources": sorted(source_loaders(preset, iedb_transport)),
             "iedb_transport": iedb_transport if preset.iedb is not None else "not in scope",
             "iedb_snapshot": (iedb.DEFAULT_API_SNAPSHOT
@@ -286,7 +289,8 @@ def species_rows(preset: SpeciesPreset,
     pdf_rows = pd.concat(frames, ignore_index=True)
     peptides = pdf_rows[EPITOPE_COLUMN].dropna()
     families = antigen_family_map(peptides, peptides.value_counts())
-    return pdf_rows.assign(antigen=pdf_rows[EPITOPE_COLUMN].map(families))
+    return pdf_rows.assign(antigen=pdf_rows[EPITOPE_COLUMN].map(families),
+                           species=canonical_species_by_source(pdf_rows))
 
 
 def species_annotations(preset: SpeciesPreset,

@@ -9,6 +9,8 @@ common schema so a row from one can sit beside a row from another. What each mod
 - **`vdjdb`, `mcpas`, `iedb`** - one module per database, each knowing only its own quirks, each
   exposing `load()` and a species filter.
 - **`common`** - the shared column vocabulary the three reshape into.
+- **`canonical`** - one canonical species token per source value, for a survey across many
+  species rather than a filter for one. Exact maps, not prefixes; see its docstring for why.
 - **`combined`** - the three as one: row-level union, a long per-(receptor, antigen) table, and a
   flattened per-receptor view.
 

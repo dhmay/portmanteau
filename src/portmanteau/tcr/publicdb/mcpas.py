@@ -145,6 +145,10 @@ def trim(pdf_raw: pd.DataFrame) -> pd.DataFrame:
     ).map({1: "MHCI", 2: "MHCII"}).astype("string")
     # McPAS writes Yes/No; VDJdb writes "yes" or nothing. Both become the same bool.
     pdf["method.singlecell"] = pdf.pop("Single.cell").eq("Yes")
+    # ⛔ McPAS records no antigen species. `Pathology` is a disease name, not an organism,
+    # and its own `Species` column is the HOST. The column is emitted null so the canonical
+    # schema is complete and a species count can say how many rows it could not classify.
+    pdf["antigen.species"] = pd.NA
     pdf["mhc.b"] = pd.NA
     pdf["mhc_b_std"] = pd.NA
     # Derived from the raw name, not the standardized one: the coarse and malformed values that
