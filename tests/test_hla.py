@@ -159,3 +159,39 @@ def test_hla_class_tags_are_the_short_lowercase_tokens():
 def test_hla_classes_series_keeps_na():
     out = hla_classes(pd.Series(["HLA-A*02:01", "human MR1", None, "HLA class II"]))
     assert out.tolist() == ["ci", pd.NA, pd.NA, "cii"]
+
+
+@pytest.mark.parametrize(
+    "raw,tidytcells_would_return",
+    [
+        # DPB1*0101 is the old punctuation-free spelling of DPB1*01:01. Stripping the leading
+        # zero leaves "101", which is itself a real DPB1 allele group (DPB1*101:01 is in
+        # hla_nom_p.txt), so tidytcells resolves it to an unrelated allele at ONE field instead
+        # of refusing. Found in Karakus 2026 (incrops), 5 of 7,892 allele rows.
+        ("HLA-DPB1*0101", "HLA-DPB1*101"),
+    ],
+)
+def test_punctuation_free_names_are_not_made_shallower(raw, tidytcells_would_return):
+    """Regression: the no-deepening guard was one-sided and missed resolution being LOST."""
+    assert tt.mh.standardize(raw, precision="protein", on_fail="reject",
+                             log_failures=False) == tidytcells_would_return, (
+        "tidytcells changed behaviour; this guard may no longer be needed")
+    assert normalize_hla(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # The floor must not fire where the punctuation-free form resolves correctly.
+        ("HLA-DQB1*0202", "HLA-DQB1*02:02"),
+        ("HLA-C*0718", "HLA-C*07:18"),
+        ("A0201", "HLA-A*02:01"),
+        # Nor on a colon-bearing name truncating downward, which PRECISION does on purpose: a
+        # colon sets the ceiling and deliberately sets no floor.
+        ("HLA-B*44:03:08", "HLA-B*44:03"),
+        # Nor on a genuinely one-field input, which declares one field and keeps it.
+        ("HLA-C*01", "HLA-C*01"),
+    ],
+)
+def test_shallowing_guard_does_not_overfire(raw, expected):
+    assert normalize_hla(raw) == expected

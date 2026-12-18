@@ -21,8 +21,16 @@ Three things it will not do:
   membership the donor does not have. The eight such codes that happen to land on a non-allele
   (`B*05`, `B*17`, `B*22`, `B*60`, `B*61`, `B*62`, `B*63`, `B*70`) come back None, so the
   refusal looks deliberate and is not. `normalize_hla` therefore enforces that normalization
-  **never increases the field count**, and rejects the name when it would. Measured on Emerson
-  2017, where 98 of 626 typed donors (15.7%) carry at least one such code.
+  **never changes the stated field count**, and rejects the name when it would. Measured on
+  Emerson 2017, where 98 of 626 typed donors (15.7%) carry at least one such code.
+- **Punctuation-free names whose digits collide with a longer allele group.** Handed the old
+  four-digit form `HLA-DPB1*0101` it strips the leading zero and returns `HLA-DPB1*101`, one
+  field. ⛔ `DPB1*101` is a real allele group (`DPB1*101:01` is in `hla_nom_p.txt`) and is not
+  `DPB1*01:01`, so the result is again an unrelated allele rather than a coarser one. It bites
+  at DPB1 and not at A, B, C or DQB1 because only DPB1's groups run to three digits, giving the
+  stripped string somewhere valid to land. This is the same failure as the serological codes
+  with the direction reversed -- resolution *lost* rather than invented -- which is why the
+  guard checks both bounds. Found in Karakus 2026 (incrops), 5 of 7,892 allele rows.
 - **P groups.** `A*23:01P` names a group of alleles with identical peptide-binding domains, not an
   allele; tidytcells passes the `P` through without understanding it, so `HLA-A*23:01P` would
   never match VDJdb's `HLA-A*23:01`. Stripping the P would silently discard a deliberate choice
@@ -69,33 +77,46 @@ CLASS_BY_GENE_PATTERN = (
 NON_CLASSICAL_PATTERN = re.compile(r"\b(MR1|CD1[abcd]?)\b", re.IGNORECASE)
 
 #: Digits in a punctuation-free group short enough that it can only be ONE field. A field is at
-#: least two digits, so `A*28` is one field while `A*0208` is the punctuation-dropped two-field
-#: form this module is meant to accept. At four digits or more the count cannot be told from the
-#: string alone, so the no-deepening guard below does not apply and tidytcells is trusted.
+#: least two digits and an IMGT allele group is at most three, so `A*28` is one field while
+#: `A*0208` is the punctuation-dropped two-field form this module is meant to accept. At four
+#: digits or more the exact count cannot be told from the string, but it is certainly more than
+#: one -- which is the floor the guard below enforces.
 MAX_DIGITS_IN_ONE_FIELD = 3
 
 
-def _declared_field_count(part: str) -> int | None:
-    """How many fields the RAW name states, or None when the string cannot say.
+def _declared_field_bounds(part: str) -> tuple[int | None, int | None]:
+    """The (lowest, highest) field count the RAW name can be stating; None where it cannot say.
 
-    Colons are decisive. Without them, only a short digit run is decisive: `A*28` is one field,
-    while `A*0208` could be one or two and is left to tidytcells.
+    Colons fix the ceiling exactly, but set no floor: `B*44:03:08` legitimately truncates to two
+    fields at `PRECISION`, so a *shallower* output is correct there.
+
+    Without colons the digit run decides. A short one is exactly one field (`A*28`). Four or more
+    digits cannot be one field -- no allele group is that long -- so they set a floor of two
+    without fixing a ceiling: `A*0201` is two fields, and that is as much as the string says.
     """
     if "*" not in part:
-        return None
+        return None, None
     suffix = part.rsplit("*", 1)[1]
     if ":" in suffix:
-        return suffix.count(":") + 1
+        return None, suffix.count(":") + 1
     digits = re.sub(r"\D", "", suffix)
-    return 1 if 0 < len(digits) <= MAX_DIGITS_IN_ONE_FIELD else None
+    if not digits:
+        return None, None
+    if len(digits) <= MAX_DIGITS_IN_ONE_FIELD:
+        return 1, 1
+    return 2, None
 
 
 def normalize_hla(name: str | None) -> str | None:
     """Return one HLA name in standard IMGT form at protein resolution, or None if unresolvable.
 
-    ⭐ Normalization never *deepens* a name: a one-field input cannot come back two-field. That
-    invariant is what rejects the serological antigens described in the module docstring, which
-    tidytcells otherwise turns into unrelated alleles rather than refusing.
+    ⭐ Normalization never changes a name's *stated* resolution in either direction. A one-field
+    input cannot come back two-field, which is what rejects the serological antigens described in
+    the module docstring, where tidytcells otherwise returns an unrelated allele rather than
+    refusing. ⛔ Nor can a punctuation-free two-field input come back one-field: `DPB1*0101` is
+    not `DPB1*101`, which is a real and different allele group, so tidytcells resolves it instead
+    of refusing it. Only a colon-bearing name may come back shallower, because `PRECISION` caps
+    it on purpose.
 
     Args:
         name: an allele name in any of the forms above, optionally a "+"-joined class II
@@ -112,10 +133,12 @@ def normalize_hla(name: str | None) -> str | None:
     for part in str(name).split(HETERODIMER_SEPARATOR):
         standardized = tt.mh.standardize(part, precision=PRECISION, on_fail="reject",
                                          log_failures=False)
-        declared = _declared_field_count(part)
-        if (standardized and declared is not None
-                and (hla_field_count(standardized) or 0) > declared):
-            standardized = None
+        floor, ceiling = _declared_field_bounds(part)
+        if standardized:
+            achieved = hla_field_count(standardized) or 0
+            if ((ceiling is not None and achieved > ceiling)
+                    or (floor is not None and achieved < floor)):
+                standardized = None
         parts.append(standardized)
     return HETERODIMER_SEPARATOR.join(parts) if all(parts) else None
 
