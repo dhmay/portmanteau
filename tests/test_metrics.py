@@ -7,9 +7,14 @@ pytest.importorskip("sklearn")
 from sklearn.metrics import roc_auc_score, roc_curve  # noqa: E402
 
 from portmanteau.metrics.roc import (  # noqa: E402
+    DEFAULT_CROC_ALPHA,
+    aucroc,
+    calc_aucroc,
     calc_auroc,
     compute_roc,
+    croc_transform,
     labeled_rows,
+    random_aucroc,
     sensitivity_at_specificity,
 )
 
@@ -110,3 +115,164 @@ def test_sensitivities_at_matches_function(predictions):
 def test_specificity_out_of_range():
     with pytest.raises(ValueError):
         sensitivity_at_specificity([0, 1], [0, 1], 1.5)
+
+
+def brute_force_aucroc(labels, scores, alpha=DEFAULT_CROC_ALPHA):
+    """AUCROC as the mean over positives of 1 - f(FPR at that positive's rank).
+
+    This is the characterisation on p.1351 of Swamidass et al. 2010, derived from the
+    ranks rather than by integrating a curve. Valid only for untied scores.
+    """
+    labels, scores = np.asarray(labels), np.asarray(scores)
+    assert len(np.unique(scores)) == len(scores), "untied scores only"
+    n_neg = (labels == 0).sum()
+    # FPR of each positive: fraction of negatives scoring strictly higher than it
+    fprs = [(scores[labels == 0] > s).sum() / n_neg for s in scores[labels == 1]]
+    return np.mean([1 - croc_transform(fpr, alpha) for fpr in fprs])
+
+
+def test_croc_transform_endpoints_and_shape():
+    assert croc_transform(0.0) == 0.0
+    assert croc_transform(1.0) == pytest.approx(1.0)
+    x = np.linspace(0, 1, 101)
+    fx = croc_transform(x)
+    assert np.all(np.diff(fx) > 0)  # increasing
+    assert np.all(np.diff(fx, 2) < 0)  # concave: magnifies small x
+    # alpha=14 sends FPR 0.05 to the middle of the axis (Swamidass et al. 2010, Fig. 2c)
+    assert croc_transform(0.05, 14) == pytest.approx(0.5, abs=0.01)
+    assert croc_transform(0.1, 7) == pytest.approx(0.5, abs=0.01)
+
+
+def test_croc_transform_approaches_identity_as_alpha_falls():
+    x = np.linspace(0, 1, 11)
+    assert croc_transform(x, 1e-9) == pytest.approx(x)
+
+
+def test_croc_transform_validation():
+    for bad_alpha in (0, -1, -0.5):
+        with pytest.raises(ValueError, match="alpha"):
+            croc_transform(0.5, bad_alpha)
+        with pytest.raises(ValueError, match="alpha"):
+            random_aucroc(bad_alpha)
+    for bad_x in (-0.01, 1.01, np.nan):
+        with pytest.raises(ValueError, match=r"\[0, 1\]"):
+            croc_transform(bad_x)
+
+
+def test_random_aucroc_matches_paper():
+    # RANDOM row of Table 1, Swamidass et al. 2010
+    assert random_aucroc(7) == pytest.approx(0.142, abs=0.0005)
+    assert random_aucroc(14) == pytest.approx(0.071, abs=0.0005)
+    assert random_aucroc(80) == pytest.approx(0.013, abs=0.0005)
+    assert random_aucroc() == random_aucroc(DEFAULT_CROC_ALPHA)
+
+
+def test_aucroc_of_random_scores_converges_to_baseline():
+    """Prediction: scores independent of labels give AUCROC ~= random_aucroc(alpha),
+    which is ~0.071 at alpha=14 -- nowhere near the 0.5 that AUROC would give."""
+    rng = np.random.default_rng(7)
+    labels, scores = rng.integers(0, 2, 100_000), rng.normal(size=100_000)
+    assert roc_auc_score(labels, scores) == pytest.approx(0.5, abs=0.01)
+    for alpha in (7, 14, 80):
+        assert aucroc(labels, scores, alpha=alpha) == pytest.approx(
+            random_aucroc(alpha), abs=0.005
+        )
+
+
+def test_aucroc_perfect_and_inverted():
+    assert aucroc([0, 0, 1, 1], [0.0, 1.0, 2.0, 3.0]) == pytest.approx(1.0)
+    assert aucroc([1, 1, 0, 0], [0.0, 1.0, 2.0, 3.0]) == pytest.approx(0.0)
+
+
+def test_aucroc_equals_mean_transformed_fpr():
+    """Against the paper's rank-based derivation, which is independent of our integral."""
+    rng = np.random.default_rng(2)
+    for _ in range(200):
+        n = rng.integers(6, 40)
+        labels = rng.integers(0, 2, n)
+        labels[:2] = [0, 1]
+        scores = rng.normal(size=n)  # continuous, so untied
+        for alpha in (1.0, 7.0, 14.0):
+            assert aucroc(labels, scores, alpha=alpha) == pytest.approx(
+                brute_force_aucroc(labels, scores, alpha)
+            )
+
+
+def test_aucroc_approaches_auroc_as_alpha_falls(predictions):
+    labeled = predictions.dropna()
+    auroc = calc_auroc(predictions, "score")
+    assert calc_aucroc(predictions, "score", alpha=1e-7) == pytest.approx(auroc, abs=1e-6)
+    # and at the default it is far lower, because the baseline is far lower
+    assert calc_aucroc(predictions, "score") < auroc
+    assert calc_aucroc(predictions, "score") > random_aucroc()
+    assert len(labeled) == predictions.label.notnull().sum()
+
+
+def test_aucroc_discriminates_early_retrieval_at_equal_auroc():
+    """The reason CROC exists: two rankings, same AUROC, very different early retrieval.
+
+    10 positives among 90 negatives. 'split' puts 5 positives at the very top and 5 at
+    the very bottom; 'middle' puts all 10 in the middle. These are Truchon and Bayly's
+    cases 1 and 3, cited in the paper's introduction: both have AUROC 0.5, but only
+    the first retrieves anything early.
+    """
+    descending = lambda labels: np.arange(len(labels))[::-1].astype(float)  # noqa: E731
+    split_labels = np.array([1] * 5 + [0] * 90 + [1] * 5)
+    middle_labels = np.array([0] * 45 + [1] * 10 + [0] * 45)
+
+    split, middle = descending(split_labels), descending(middle_labels)
+    assert roc_auc_score(split_labels, split) == pytest.approx(0.5)
+    assert roc_auc_score(middle_labels, middle) == pytest.approx(0.5)
+
+    split_aucroc = aucroc(split_labels, split)
+    middle_aucroc = aucroc(middle_labels, middle)
+    assert split_aucroc > middle_aucroc + 0.3
+    # ... and only the middle one is indistinguishable from random
+    assert middle_aucroc < random_aucroc() * 1.5
+    assert split_aucroc > random_aucroc() * 5
+
+
+def test_aucroc_entry_points_agree(predictions):
+    labeled = predictions.dropna()
+    roc = compute_roc(predictions, "score")
+    for alpha in (3.0, DEFAULT_CROC_ALPHA):
+        expected = aucroc(labeled.label, labeled.score, alpha=alpha)
+        assert roc.aucroc(alpha) == pytest.approx(expected)
+        assert calc_aucroc(predictions, "score", alpha=alpha) == pytest.approx(expected)
+    assert roc.aucroc() == pytest.approx(roc.aucroc(DEFAULT_CROC_ALPHA))
+
+
+def test_aucroc_pos_label(predictions):
+    labeled = predictions.dropna()
+    strs = labeled.assign(label=labeled.label.map({0.0: "control", 1.0: "case"}))
+    assert calc_aucroc(strs, "score", pos_label="case") == pytest.approx(
+        calc_aucroc(labeled, "score")
+    )
+    assert calc_aucroc(strs, "score", pos_label="control") < calc_aucroc(
+        strs, "score", pos_label="case"
+    )
+
+
+def test_aucroc_uses_collinear_points():
+    """drop_intermediate is safe for AUROC but not AUCROC: collinear ROC points are
+    not collinear once the x-axis is magnified, so compute_roc must keep them."""
+    labels = np.array([0] * 6 + [1] * 5)
+    scores = np.array([0, 0, 2, 3, 4, 6, 1, 3, 4, 5, 6], dtype=float)
+    roc = compute_roc(pd.DataFrame({"label": labels, "score": scores}), "score")
+    kept = roc.aucroc()
+
+    thin_fpr, thin_tpr, _ = roc_curve(labels, scores, drop_intermediate=True)
+    dropped = float(
+        np.sum(np.diff(croc_transform(thin_fpr)) * (thin_tpr[:-1] + thin_tpr[1:]) / 2)
+    )
+    assert len(thin_fpr) < len(roc.fpr)
+    assert kept != pytest.approx(dropped, abs=1e-6)
+
+
+def test_croc_curve_shape(predictions):
+    roc = compute_roc(predictions, "score")
+    croc_fpr, tpr = roc.croc_curve()
+    assert len(croc_fpr) == len(tpr) == len(roc.fpr)
+    assert croc_fpr[0] == 0.0
+    assert croc_fpr[-1] == pytest.approx(1.0)
+    assert tpr is roc.tpr

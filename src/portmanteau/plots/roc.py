@@ -1,4 +1,4 @@
-"""ROC curve plots."""
+"""ROC and CROC curve plots."""
 
 from typing import Any, Optional, Tuple
 
@@ -6,7 +6,9 @@ import pandas as pd
 import seaborn as sns
 from matplotlib import pyplot as plt
 
-from ..metrics.roc import compute_roc, labeled_rows
+import numpy as np
+
+from ..metrics.roc import DEFAULT_CROC_ALPHA, compute_roc, croc_transform, labeled_rows
 
 
 def plot_roc(
@@ -64,6 +66,83 @@ def plot_roc(
 
     if add_auroc_to_title:
         title = _with_auroc(title, roc.auroc)
+    if title is not None:
+        ax.set_title(title)
+    return f, ax
+
+
+def plot_croc(
+    pdf: pd.DataFrame,
+    score_col: str,
+    *,
+    label_col: str = "label",
+    pos_label: Any = 1,
+    alpha: float = DEFAULT_CROC_ALPHA,
+    ax: Optional[plt.Axes] = None,
+    label: Optional[str] = None,
+    add_aucroc_to_label: bool = False,
+    title: Optional[str] = None,
+    add_aucroc_to_title: bool = False,
+    plot_random: bool = True,
+    random_kws: Optional[dict] = None,
+    **line_kws,
+) -> Tuple[plt.Figure, plt.Axes]:
+    """Plot the concentrated ROC (CROC) curve for a score column.
+
+    The CROC curve is the ROC curve with the x-axis magnified by
+    metrics.roc.croc_transform, so the low-FPR end, where a ranked list is acted
+    on, fills most of the plot. Rows with null labels are dropped.
+
+    The dashed baseline is a random classifier, which in CROC space is a curve
+    hugging the bottom right, not the 1:1 line: see metrics.roc.random_aucroc.
+
+    Args:
+        pdf: DataFrame with scores and true class labels.
+        score_col: column of scores; higher means more likely positive.
+        label_col: column of true binary class labels. Defaults to "label".
+        pos_label: value of label_col for the positive class. Defaults to 1.
+        alpha: magnification factor; larger magnifies a smaller early region.
+            Defaults to metrics.roc.DEFAULT_CROC_ALPHA (14).
+        ax: axes to plot on. Defaults to a new figure.
+        label: legend text for the CROC line. If given, a legend is drawn.
+            Defaults to None.
+        add_aucroc_to_label: append the AUCROC to the legend text. Defaults to False.
+        title: title for the axes. Defaults to None.
+        add_aucroc_to_title: append the AUCROC to the title. Defaults to False.
+        plot_random: plot the random-classifier curve, dashed and gray.
+            Defaults to True.
+        random_kws: properties for the random-classifier line, overriding the
+            default dashed gray. Defaults to None.
+        **line_kws: properties for the CROC line, passed to Axes.plot.
+
+    Returns:
+        figure and axes
+    """
+    roc = compute_roc(pdf, score_col, label_col=label_col, pos_label=pos_label)
+    croc_fpr, tpr = roc.croc_curve(alpha)
+    aucroc = roc.aucroc(alpha)
+    if ax is None:
+        f, ax = plt.subplots()
+    else:
+        f = ax.get_figure()
+
+    if add_aucroc_to_label:
+        label = _with_metric(label, "AUCROC", aucroc)
+    ax.plot(croc_fpr, tpr, label=label, **line_kws)
+    if label is not None:
+        ax.legend()
+    if plot_random:
+        # a random classifier is TPR == FPR, which magnifies to (f(x), x)
+        x = np.linspace(0, 1, 500)
+        ax.plot(
+            croc_transform(x, alpha), x,
+            **{"linestyle": "--", "color": "gray", **(random_kws or {})},
+        )
+    ax.set_xlabel(f"f(FPR), $\\alpha$={alpha:g}")
+    ax.set_ylabel("TPR")
+
+    if add_aucroc_to_title:
+        title = _with_metric(title, "AUCROC", aucroc)
     if title is not None:
         ax.set_title(title)
     return f, ax
@@ -141,4 +220,8 @@ def boxplot_and_roc(
 
 
 def _with_auroc(text: Optional[str], auroc: float) -> str:
-    return f"AUROC: {auroc:.3f}" if text is None else f"{text} (AUROC: {auroc:.3f})"
+    return _with_metric(text, "AUROC", auroc)
+
+
+def _with_metric(text: Optional[str], name: str, value: float) -> str:
+    return f"{name}: {value:.3f}" if text is None else f"{text} ({name}: {value:.3f})"
