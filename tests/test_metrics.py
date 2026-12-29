@@ -8,6 +8,7 @@ from sklearn.metrics import roc_auc_score, roc_curve  # noqa: E402
 
 from portmanteau.metrics.roc import (  # noqa: E402
     DEFAULT_CROC_ALPHA,
+    _aucroc_from_curve,
     aucroc,
     calc_aucroc,
     calc_auroc,
@@ -253,20 +254,96 @@ def test_aucroc_pos_label(predictions):
     )
 
 
-def test_aucroc_uses_collinear_points():
-    """drop_intermediate is safe for AUROC but not AUCROC: collinear ROC points are
-    not collinear once the x-axis is magnified, so compute_roc must keep them."""
+def test_aucroc_invariant_to_collinear_points():
+    """Exact integration makes AUCROC independent of whether collinear ROC vertices are
+    kept, because the exact area of a straight segment is the sum over any subdivision
+    of it. REVERSED 20261228: while AUCROC was trapezoided in magnified coordinates the
+    opposite held -- collinear points were not collinear once magnified, so dropping
+    them changed the answer, and this test asserted that it did.
+
+    compute_roc still keeps them, for sensitivity_at(); see test_sensitivity_at_
+    specificity_uses_collinear_points, which is where that requirement now lives alone.
+    """
     labels = np.array([0] * 6 + [1] * 5)
     scores = np.array([0, 0, 2, 3, 4, 6, 1, 3, 4, 5, 6], dtype=float)
     roc = compute_roc(pd.DataFrame({"label": labels, "score": scores}), "score")
-    kept = roc.aucroc()
 
     thin_fpr, thin_tpr, _ = roc_curve(labels, scores, drop_intermediate=True)
-    dropped = float(
-        np.sum(np.diff(croc_transform(thin_fpr)) * (thin_tpr[:-1] + thin_tpr[1:]) / 2)
-    )
     assert len(thin_fpr) < len(roc.fpr)
-    assert kept != pytest.approx(dropped, abs=1e-6)
+    assert roc.aucroc() == pytest.approx(
+        _aucroc_from_curve(thin_fpr, thin_tpr, DEFAULT_CROC_ALPHA), abs=1e-12
+    )
+
+    # And the trapezoid this replaced is NOT the same number, on this very curve.
+    trapezoided = float(
+        np.sum(np.diff(croc_transform(roc.fpr)) * (roc.tpr[:-1] + roc.tpr[1:]) / 2)
+    )
+    assert trapezoided > roc.aucroc() + 0.01
+
+
+def test_aucroc_of_all_tied_scores_is_exactly_chance():
+    """Prediction, written before running: one score for everybody is one diagonal ROC
+    segment from (0,0) to (1,1) -- a ranking with no information -- so its AUCROC must
+    be random_aucroc(alpha) to float error, at every alpha. The trapezoid this replaced
+    returned 0.5 regardless of alpha, which is AUROC's baseline, not this metric's.
+    """
+    labels = np.array([0, 1] * 50)
+    scores = np.zeros(100)
+    for alpha in (1.0, 7.0, DEFAULT_CROC_ALPHA, 80.0):
+        assert aucroc(labels, scores, alpha=alpha) == pytest.approx(
+            random_aucroc(alpha), abs=1e-12
+        )
+
+
+def test_aucroc_of_a_tie_block_does_not_track_how_many_scores_are_untied():
+    """The defect this integrator was written to fix: with a chance ranking and most
+    scores tied at zero -- the shape of a sparse count feature -- the trapezoid returned
+    a value set by the number of UNTIED scores and nothing else, reaching 5.4x chance at
+    11 untied of 639. Prediction: exact integration sits at random_aucroc(14) at every
+    untied count, and the trapezoid does not.
+    """
+    rng = np.random.default_rng(20261228)
+    n, n_pos = 639, 289
+    labels = np.zeros(n, dtype=int)
+    labels[:n_pos] = 1
+    rng.shuffle(labels)
+
+    exact, trapezoided = [], []
+    for n_untied in (11, 43, 100, 353):
+        scores = np.zeros(n)
+        idx = rng.choice(n, size=n_untied, replace=False)
+        scores[idx] = rng.uniform(1.0, 2.0, size=n_untied)
+        exact.append(aucroc(labels, scores))
+        fpr, tpr, _ = roc_curve(labels, scores, drop_intermediate=False)
+        trapezoided.append(
+            float(np.sum(np.diff(croc_transform(fpr)) * (tpr[:-1] + tpr[1:]) / 2))
+        )
+
+    chance = random_aucroc(DEFAULT_CROC_ALPHA)
+    assert max(exact) - min(exact) < 0.03
+    assert all(abs(a - chance) < 0.03 for a in exact)
+    # The trapezoid inflates, monotonically in how much tie mass there is, and badly.
+    assert trapezoided[0] > 5 * chance
+    assert all(t >= e - 1e-12 for t, e in zip(trapezoided, exact))
+    assert max(trapezoided) - min(trapezoided) > 0.3
+
+
+def test_aucroc_tie_chord_never_understates():
+    """The sign, pinned: f is concave, so a straight ROC segment is CONVEX once the
+    x-axis is magnified, so the trapezoid's chord lies above it. Over random tie
+    structures the trapezoid is therefore never below the exact area.
+    """
+    rng = np.random.default_rng(11)
+    for _ in range(200):
+        n = int(rng.integers(10, 60))
+        labels = rng.integers(0, 2, n)
+        labels[:2] = [0, 1]
+        scores = rng.integers(0, 4, n).astype(float)  # heavily tied by construction
+        fpr, tpr, _ = roc_curve(labels, scores, drop_intermediate=False)
+        trapezoided = float(
+            np.sum(np.diff(croc_transform(fpr)) * (tpr[:-1] + tpr[1:]) / 2)
+        )
+        assert trapezoided >= aucroc(labels, scores) - 1e-12
 
 
 def test_croc_curve_shape(predictions):
